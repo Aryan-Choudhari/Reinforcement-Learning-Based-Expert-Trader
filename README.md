@@ -5,6 +5,10 @@ A multi-model reinforcement learning framework for universal stock trading that 
 > **Disclaimer**  
 > This project is strictly for research and educational purposes. It is not financial advice. Always use paper trading and proper risk controls before any real-world deployment.
 
+## Results summary
+
+My best model versus buy and hold on the same test window is [OWNER TO FILL: best model and benchmark comparison]. Several architectures have nearly identical reported results. I need the original checkpoints and trade logs to verify the ranking.
+
 ---
 
 ## Table of Contents
@@ -120,7 +124,7 @@ Reports and Visualizations
 
 ### Prerequisites
 
-- Python 3.8 or later
+- Python 3.12.14 was used for the synthetic CPU smoke test.
 - CUDA-capable GPU recommended
 - At least 16 GB RAM for multi-stock training
 
@@ -139,8 +143,7 @@ source venv/bin/activate
 Install dependencies:
 
 ```bash
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
-pip install numpy pandas scikit-learn matplotlib pandas_ta tqdm
+python -m pip install -r requirements.txt
 ```
 
 ---
@@ -190,6 +193,8 @@ MEMORY_SIZE = 150000
 MAX_POSITIONS = 6
 INITIAL_CASH = 100000
 ```
+
+The simulator charges `TRANSACTION_COST = 0.0006` (0.06% per side) and prices trades at the bar close. The separate slippage assumption is [OWNER TO FILL].
 
 Model-specific overrides:
 
@@ -247,6 +252,12 @@ Universal_Trading_Results/
 - **Validation**: 20% of data (early stopping & hyperparameter tuning)
 - **Test Period**: 20% of data (out-of-sample evaluation)
 - **Models Trained**: 9 architectures with 6 feature groups
+
+Test window: [OWNER TO FILL: start date to end date]
+
+| Benchmark | Return | Sharpe | Maximum drawdown |
+|---|---|---|---|
+| Buy & Hold (same test window) | [OWNER TO FILL: return] | [OWNER TO FILL: Sharpe] | [OWNER TO FILL: max drawdown] |
 
 **Top Performing Models:**
 
