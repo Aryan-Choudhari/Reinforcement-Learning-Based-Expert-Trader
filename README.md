@@ -7,7 +7,7 @@ A multi-model reinforcement learning framework for universal stock trading that 
 
 ## Results summary
 
-My best model versus buy and hold on the same test window is [OWNER TO FILL: best model and benchmark comparison]. Several architectures have nearly identical reported results. I need the original checkpoints and trade logs to verify the ranking.
+My best model versus buy and hold on the same test window is [OWNER TO FILL: best model and benchmark comparison]. I replayed the archived checkpoints for `simple_residual`, `deep_dueling`, and `attention`. All three requested a long entry at every decision. A policy that always requests a long entry produced the same trades and portfolio values under the shared execution rules. The tied results therefore do not establish an advantage from learning which action to take.
 
 ---
 
