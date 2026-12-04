@@ -1,0 +1,78 @@
+{
+  "seeds": [
+    11,
+    23,
+    47
+  ],
+  "episodes": 6,
+  "models": [
+    "simple_residual",
+    "deep_dueling",
+    "attention"
+  ],
+  "feature_group": "comprehensive",
+  "replay_capacity": 8192,
+  "replay_interval": 16,
+  "epsilon_decay_steps": 50000,
+  "transaction_cost_per_side": 0.0006,
+  "device": "cpu",
+  "dependencies": {
+    "torch": "2.14.0",
+    "pandas": "2.3.3",
+    "numpy": "2.2.6",
+    "scikit-learn": "1.9.1",
+    "pandas-ta": "0.4.71b0"
+  },
+  "stock_order": [
+    "XOM_1day",
+    "V_1day",
+    "UNH_1day",
+    "PG_1day",
+    "PEP_1day",
+    "ORCL_1day",
+    "NFLX_1day",
+    "MSFT_1day",
+    "META_1day",
+    "MCD_1day",
+    "MA_1day",
+    "LLY_1day",
+    "KO_1day",
+    "JPM_1day",
+    "JNJ_1day",
+    "DIS_1day",
+    "BAC_1day",
+    "ADBE_1day"
+  ],
+  "inputs": {
+    "ADBE_1day.csv": "b314f65aa7ffa021c8e1acfd7e561a82388d604226e42702c91d80f779154162",
+    "BAC_1day.csv": "43b38049973cd8a573303bc7322d52ece67a53bdeddf310768d86d0a0f5c2e62",
+    "DIS_1day.csv": "6075ae30b3d01ecb54e3ec8f3cbd9576f06fbf320730dad339ed98472b2ccdcb",
+    "JNJ_1day.csv": "1bb5bc12daf4fa02343f0a42f7c6dc8c156c366ab0a10cffb6804b530731a61c",
+    "JPM_1day.csv": "4aa06fa58e6babddf58b58f8d6ca9e75ec81b24a35e90b15def5d47c0ff6b28c",
+    "KO_1day.csv": "e1d405a7f8bfe515d14b73881fea96482b6d4982778ec5d94cc10864c5f54611",
+    "LLY_1day.csv": "c03d4c69076456e8be0ea996ae4e20efb410a62746d0d480e4b218aa39da8172",
+    "MA_1day.csv": "e4dae20a99bb63d992954c907b1378771879053110b8c3e72e5f8e73d617c528",
+    "MCD_1day.csv": "7ad5aa0b609b5850ca79578c20023aef14972f1272bf7df2b7eda7f728796a92",
+    "META_1day.csv": "8434f15bc4acc80313bb2e507cd05350bf770261a1ed7d3c12dcc5dc9cbe5c5c",
+    "MSFT_1day.csv": "c5577236019e7c672fbd2d48f52452eb683d52451706c0f0d19d1f2598107081",
+    "NFLX_1day.csv": "39d4629b1cb1593486d8bef05a5b1e887d81a07371489646ac0392b138e847a5",
+    "ORCL_1day.csv": "1a7b0d3f86976bc9fd6f4c31d9202c36673931404c8680df93df32377adee5e8",
+    "PEP_1day.csv": "36ff018a9d0b85fb9557dc7ae71bbbe96eb61a7009f65c9987addc9e15b344cc",
+    "PG_1day.csv": "3303102b634f3e626dd83df8a64cc81d239ad96c2430b0be0a6a89a1ea3398c4",
+    "UNH_1day.csv": "445a63cf836c7e999b6108532e55725945ac4e437a19f5768cb09d64e0c539b1",
+    "V_1day.csv": "bb85932f50181df79874dafa280bdf54f1632681152d19d261e80278a42c79f8",
+    "XOM_1day.csv": "8cd23e02a7cb5e763493f17b1946b593252473cd4ae659b11ff240a8ec74fd4b"
+  },
+  "training_window": [
+    "2016-01-04 05:00:00",
+    "2021-10-06 04:00:00"
+  ],
+  "validation_window": [
+    "2021-10-07 04:00:00",
+    "2023-09-11 04:00:00"
+  ],
+  "test_window": [
+    "2023-09-12 04:00:00",
+    "2025-08-15 04:00:00"
+  ]
+}

@@ -14,7 +14,7 @@ I started with agents trained separately on each stock, then trained one agent p
 | Did three models tie? | Yes. The archived checkpoints for `simple_residual`, `deep_dueling`, and `attention` each reproduced **+37.87% average return** and **4,624 trade events** across the 18 test stocks under the original simulator. |
 | What did those policies learn? | Each model requested a long entry on all **8,694** decisions. A fixed always-long-entry policy reproduced their actions, trades, and portfolio paths on every stock under the same execution rules. |
 | Was the test on unseen stocks? | I tested on the final 20% of each of the same 18 stocks, from **September 12, 2023 to August 15, 2025**. This was a chronological holdout of rows for known stocks. |
-| Can I rank the models against buy and hold? | [OWNER TO FILL: best model and benchmark comparison]. The archived benchmark paths were inconsistent, and I could not reconcile the old risk table or reproduce all LSTM results. The revised evaluator writes an aligned benchmark and a fixed-policy comparison for fresh runs. |
+| Did the fresh next-open runs show an edge? | Buy and hold returned **+42.33%**. The fixed long-entry policy returned **+37.62%**. All nine DQN runs fell below buy and hold. The best single run was attention at **+37.96%**, and its advantage over the fixed policy appeared in only one seed. |
 
 ## Contents
 
@@ -56,7 +56,7 @@ Two archived reports gave different buy-and-hold returns. One computed a return 
 - **Keep the comparison visible.** Each fresh run writes `policy_audit.csv` with the actual test dates, counts for each requested action, trade events, and per-stock metrics for the trained models and the always-long-entry policy. The benchmark columns report the same buy-and-hold calculation for each policy.
 - **Remove known sources of future information.** The regime threshold uses volatility observed before the current row. Missing feature values use earlier values or a fixed warm-up fill instead of taking values from later rows. The default workflow writes a separate feature cache and results directory so that archived features and reports are preserved.
 
-A next-open fill is still a simulation. It makes no separate allowance for market impact, borrow fees, or gaps between the open and an executable quote. Stops are checked at the close and can fill through their trigger. The test stocks and dates were already used in the earlier project, so this is a historical re-evaluation of the same period.
+A next-open fill is still a simulation. Orders are sized at the opening print and assume that price is available to trade. The simulator makes no separate allowance for market impact or borrow fees. Stops are checked at the close and can fill through their trigger. The test stocks and dates were already used in the earlier project, so this is a historical re-evaluation of the same period.
 
 ## Re-evaluate the three architectures
 
@@ -67,6 +67,22 @@ CUDA_VISIBLE_DEVICES="" python research_run.py --raw-data Raw_Data --output stud
 ```
 
 The comparison command requires common training, validation, and test windows across stocks. It records input hashes, dependency versions, settings, and stock order in `protocol.json`. It writes per-stock action counts and benchmark comparisons in `policy_audit.csv` and per-seed means in `summary.csv`. These are arithmetic means across separately simulated stock accounts, with each stock weighted equally.
+
+### Full-window results
+
+I trained three architectures for six episodes per seed on the complete archive for 18 stocks. I used data from January 2016 to October 2021 for training, October 2021 to September 2023 for validation, and September 12, 2023 to August 15, 2025 for testing. I used the existing training and validation score to select each checkpoint before replaying the test segment.
+
+| Policy | Seed 11 | Seed 23 | Seed 47 |
+|---|---:|---:|---:|
+| Buy and hold | +42.33% | +42.33% | +42.33% |
+| Always request a long entry | +37.62% | +37.62% | +37.62% |
+| `simple_residual` | +36.39% | +17.14% | +6.14% |
+| `deep_dueling` | +37.62% | +37.62% | +37.62% |
+| `attention` | +37.96% | +29.68% | +37.62% |
+
+Every `deep_dueling` run and one `attention` run requested a long entry at every decision. Changing the seed moved `simple_residual` from +6.14% to +36.39%. The attention run that beat the fixed policy improved its average return by **0.33 percentage points** and still trailed buy and hold by **4.37 points**. In this short study I found no consistent benefit from learned action selection across seeds, and none of the nine runs beat the passive benchmark on average return. The results use one already-inspected test period, the same stock universe across seeds, and six training episodes per model. I treat them as a diagnostic of this setup.
+
+[Run protocol and input fingerprints](research/next_open_protocol.json) · [Full seed summary](research/next_open_summary.csv) · [Per-stock returns, risk metrics, and action counts](research/next_open_per_stock.csv)
 
 ## Run locally
 
@@ -99,6 +115,8 @@ The workflow creates `Featured_Data_Causal/` and writes `universal_model_compari
 ## Archived benchmark results
 
 Original test window field: [OWNER TO FILL: start date to end date]
+
+Original best model versus benchmark: [OWNER TO FILL: best model and benchmark comparison]
 
 | Benchmark | Return | Sharpe | Maximum drawdown |
 |---|---|---|---|
