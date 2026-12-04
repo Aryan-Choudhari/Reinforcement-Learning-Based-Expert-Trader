@@ -72,7 +72,7 @@ Average Loss:             ${avg_loss:,.2f}
 """
     return report
 
-def ensure_featured_data_exists(raw_data_folder='Raw_Data', featured_data_folder='Featured_Data'):
+def ensure_featured_data_exists(raw_data_folder='Raw_Data', featured_data_folder='Featured_Data_Causal'):
     """Check if featured data exists for all raw files, generate if missing"""
     print("🔍 Checking featured data availability...")
     
@@ -146,7 +146,7 @@ def ensure_featured_data_exists(raw_data_folder='Raw_Data', featured_data_folder
     return success_count > 0
 
 
-def load_all_featured_data(featured_data_folder='Featured_Data', min_samples=300):
+def load_all_featured_data(featured_data_folder='Featured_Data_Causal', min_samples=300):
     """Load all featured data files into memory"""
     print(f"\n{'='*80}")
     print(f"LOADING ALL FEATURED DATA")
@@ -325,13 +325,13 @@ def generate_benchmark_comparison_reports(test_results, config):
         
         print(f"{'-'*62}")
 
-def universal_training_workflow(featured_data_folder='Featured_Data', 
-                                results_folder='Universal_Trading_Results'):
+def universal_training_workflow(featured_data_folder='Featured_Data_Causal',
+                                results_folder='Universal_Trading_Results_Audited', config=None):
     """Main workflow for universal training across all stocks"""
     os.makedirs(results_folder, exist_ok=True)
     
-    config = TradingConfig()
-    
+    config = config if config is not None else TradingConfig()
+
     # Step 1: Load all stock data
     print("\n" + "="*80)
     print("STEP 1: LOADING STOCK DATA")
@@ -427,6 +427,7 @@ def universal_training_workflow(featured_data_folder='Featured_Data',
     
     comparison_path = os.path.join(results_folder, 'universal_model_comparison.csv')
     comparison_df = generate_universal_comparison_report(test_results, comparison_path)
+    trainer.save_policy_audit(test_results, test_stocks)
     generate_per_stock_analysis(test_results, test_stocks, results_folder)
     generate_universal_summary(test_results, train_stocks, val_stocks, test_stocks, results_folder)
 
@@ -456,7 +457,7 @@ def universal_training_workflow(featured_data_folder='Featured_Data',
     print(f"📁 Results saved to: {results_folder}")
     print(f"{'='*80}")
 
-def generate_per_stock_summary_tables(test_results, config, results_folder='Universal_Trading_Results'):
+def generate_per_stock_summary_tables(test_results, config, results_folder='Universal_Trading_Results_Audited'):
     """
     Generates a detailed performance comparison CSV for each stock across all models.
     """
@@ -554,21 +555,8 @@ def generate_per_stock_analysis(test_results, test_stocks, results_folder):
                 stock_row[f"{model_name}_Return_%"] = return_pct
                 stock_row[f"{model_name}_Trades"] = stock_result['trades']
         
-        # Calculate benchmark (Buy & Hold)
-        stock_data = test_stocks[stock_name]
-        
-        # Use normalized prices if available
-        if 'close_normalized' in stock_data.columns:
-            first_price = stock_data['close_normalized'].iloc[0]
-            last_price = stock_data['close_normalized'].iloc[-1]
-        elif 'close' in stock_data.columns:
-            first_price = stock_data['close'].iloc[0]
-            last_price = stock_data['close'].iloc[-1]
-        else:
-            first_price = 1.0
-            last_price = 1.0
-        
-        benchmark_return = (last_price / first_price - 1) * 100
+        close = test_stocks[stock_name]['close']
+        benchmark_return = (close.iloc[-1] / close.iloc[0] - 1) * 100
         stock_row['Benchmark_Return_%'] = benchmark_return
         
         # Find best model for this stock
@@ -748,7 +736,6 @@ def print_final_results(test_results, results_folder):
 if __name__ == "__main__":
     print(f"\n{'='*80}")
     print(f"🚀 UNIVERSAL MULTI-STOCK TRADING SYSTEM")
-    print(f"Train once, trade everywhere!")
     print(f"{'='*80}")
     
     # Step 1: Ensure featured data exists
@@ -757,7 +744,7 @@ if __name__ == "__main__":
     
     featured_data_ready = ensure_featured_data_exists(
         raw_data_folder='Raw_Data',
-        featured_data_folder='Featured_Data'
+        featured_data_folder='Featured_Data_Causal'
     )
     
     if not featured_data_ready:
@@ -770,8 +757,8 @@ if __name__ == "__main__":
     
     try:
         universal_training_workflow(
-            featured_data_folder='Featured_Data',
-            results_folder='Universal_Trading_Results'
+            featured_data_folder='Featured_Data_Causal',
+            results_folder='Universal_Trading_Results_Audited'
         )
     except Exception as e:
         print(f"\n❌ ERROR during universal training: {e}")

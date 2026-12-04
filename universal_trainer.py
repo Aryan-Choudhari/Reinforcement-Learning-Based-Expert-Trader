@@ -1,3 +1,5 @@
+from collections import Counter
+
 import numpy as np
 import pandas as pd
 import os
@@ -83,12 +85,8 @@ class UniversalMultiStockTrainer:
         self.trade_logger = DetailedTradeLogger(save_dir)
         self.discrepancy_detector = DiscrepancyDetector()
         
-        self.all_models = [
-            'simple_dqn', 'simple_dropout', 'simple_residual',
-            'dueling', 'lstm', 'attention',
-            'deep_dueling', 'transformer', 'hybrid_cnn_lstm'
-        ]
-        
+        self.all_models = list(config.MODELS_TO_TRAIN)
+
         self.model_feature_assignments = FeatureGroupConfig.get_model_feature_assignments()
         self.universal_models = {}
         
@@ -144,7 +142,7 @@ class UniversalMultiStockTrainer:
         for stock_name in train_stocks.keys():
             train_data = train_stocks[stock_name]
             val_data = val_stocks[stock_name]
-            close_col = 'close_normalized' if 'close_normalized' in train_data.columns else 'close'
+            close_col = 'close'
             if close_col in train_data.columns and not train_data.empty:
                  train_benchmarks[stock_name] = (train_data[close_col].iloc[-1] / train_data[close_col].iloc[0] - 1) * 100
             if close_col in val_data.columns and not val_data.empty:
@@ -233,9 +231,10 @@ class UniversalMultiStockTrainer:
         FeatureGroupConfig.print_group_summary()
         
         all_results = []
-        config_dict = {k: v for k, v in self.config.__class__.__dict__.items() if not k.startswith('__') and k.isupper()}
+        config_dict = {key: getattr(self.config, key) for key in dir(self.config) if key.isupper()}
 
-        with concurrent.futures.ProcessPoolExecutor() as executor:
+        workers = min(len(self.all_models), os.cpu_count() or 1)
+        with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as executor:
             future_to_model = {
                 executor.submit(
                     _train_single_model_wrapper, 
@@ -277,15 +276,18 @@ class UniversalMultiStockTrainer:
             env.training = False
             state = env.reset()
             done = False
-            agent.reset_hidden_state()
+            actions = Counter()
+            if agent is not None:
+                agent.reset_hidden_state()
             while not done:
-                action = agent.act(state, training=False)
+                action = agent.act(state, training=False) if agent is not None else 1
+                actions[action] += 1
                 state, _, done, _ = env.step(action)
             self._liquidate_positions(env)
             portfolio = np.array(env.portfolio_value_history)
             final_value = portfolio[-1]
             total_return = (final_value - self.config.INITIAL_CASH) / self.config.INITIAL_CASH
-            results[stock_name] = {'final_value': final_value, 'total_return': total_return, 'trades': len(env.trades), 'env': env, 'portfolio': portfolio}
+            results[stock_name] = {'final_value': final_value, 'total_return': total_return, 'trades': len(env.trades), 'env': env, 'portfolio': portfolio, 'actions': actions}
         return results
 
     def _calculate_universal_score(self, train_results, val_results, train_benchmarks, val_benchmarks):
@@ -312,28 +314,15 @@ class UniversalMultiStockTrainer:
         return count
 
     def _liquidate_positions(self, env):
-        if env.current_step >= len(env.data): return
-        last_price = env.data.iloc[-1]['close']
-        for position in list(env.long_positions):
-            gross_proceeds = position['shares'] * last_price
-            closing_cost = gross_proceeds * env.transaction_cost
-            net_proceeds = gross_proceeds - closing_cost
-            opening_cost = position['entry_price'] * position['shares'] * env.transaction_cost
-            profit = (last_price - position['entry_price']) * position['shares'] - opening_cost - closing_cost
-            env.cash += net_proceeds
-            env.trades.append({'step': env.current_step, 'type': 'LIQUIDATE_LONG', 'shares': position['shares'], 'price': last_price, 'profit': profit, 'entry_price': position['entry_price'], 'entry_step': position.get('entry_step', env.current_step)})
-        for position in list(env.short_positions):
-            gross_cost = position['shares'] * last_price
-            closing_cost = gross_cost * env.transaction_cost
-            total_cost = gross_cost + closing_cost
-            opening_cost = position['entry_price'] * position['shares'] * env.transaction_cost
-            profit = (position['entry_price'] - last_price) * position['shares'] - opening_cost - closing_cost
-            if env.cash >= total_cost:
-                env.cash -= total_cost
-                env.trades.append({'step': env.current_step, 'type': 'LIQUIDATE_SHORT', 'shares': position['shares'], 'price': last_price, 'profit': profit, 'entry_price': position['entry_price'], 'entry_step': position.get('entry_step', env.current_step)})
-        env.long_positions = []
-        env.short_positions = []
-    
+        last_price = env.data['close'].iloc[-1]
+        for index in range(len(env.long_positions)):
+            env._close_long_position(index, last_price, 'LIQUIDATE_LONG')
+        for index in range(len(env.short_positions)):
+            env._close_short_position(index, last_price, 'LIQUIDATE_SHORT')
+        env.long_positions.clear()
+        env.short_positions.clear()
+        env.portfolio_value_history[-1] = env.cash
+
     def evaluate_universal_models_on_test(self, test_stocks):
         print("\n" + "="*80)
         print(f"EVALUATING UNIVERSAL MODELS ON {len(test_stocks)} TEST STOCKS")
@@ -370,7 +359,40 @@ class UniversalMultiStockTrainer:
                 traceback.print_exc()
         return test_results
 
-# <-- THIS FUNCTION WAS MISSING
+    def save_policy_audit(self, test_results, test_stocks):
+        """Compare model decisions with a fixed long-entry policy on the same bars."""
+        first_model = self.universal_models[test_results[0]['model_name']]
+        baseline = self._evaluate_on_all_stocks(
+            None, test_stocks, first_model['feature_columns'], first_model['scaler']
+        )
+        policies = {'always_long_entry': baseline}
+        policies.update({result['model_name']: result['stock_results'] for result in test_results})
+        records = []
+        for policy, stocks in policies.items():
+            for symbol, result in stocks.items():
+                env = result['env']
+                metrics = PerformanceMetrics.calculate_metrics(
+                    result['portfolio'], np.asarray(env.benchmark_values), env.initial_cash
+                )
+                timestamps = env.data.get('timestamp')
+                records.append({
+                    'policy': policy,
+                    'stock': symbol,
+                    'test_start': timestamps.iloc[0] if timestamps is not None else '',
+                    'test_end': timestamps.iloc[-1] if timestamps is not None else '',
+                    'hold_signals': result['actions'][0],
+                    'long_entry_signals': result['actions'][1],
+                    'short_entry_signals': result['actions'][2],
+                    'trade_events': result['trades'],
+                    'return': metrics['total_return'],
+                    'sharpe': metrics['sharpe_ratio'],
+                    'max_drawdown': metrics['max_drawdown'],
+                    'buy_and_hold_return': metrics['benchmark_total_return'],
+                    'buy_and_hold_sharpe': metrics['benchmark_sharpe_ratio'],
+                    'buy_and_hold_max_drawdown': metrics['benchmark_max_drawdown'],
+                })
+        pd.DataFrame(records).to_csv(os.path.join(self.save_dir, 'policy_audit.csv'), index=False)
+
 def generate_universal_comparison_report(test_results, save_path):
     """Generate comparison report for universal models"""
     print("\n" + "="*80)

@@ -28,7 +28,8 @@ class PerformanceMetrics:
                 'benchmark_max_drawdown': 0.0, 'benchmark_sharpe_ratio': 0.0, 'benchmark_sortino_ratio': 0.0
             }
         
-        portfolio_returns = np.diff(portfolio_values) / portfolio_values[:-1]
+        positive_equity = np.all(portfolio_values > 0)
+        portfolio_returns = np.diff(portfolio_values) / portfolio_values[:-1] if positive_equity else np.array([])
         benchmark_returns = np.diff(benchmark_values) / benchmark_values[:-1]
         
         total_return = (portfolio_values[-1] - initial_capital) / initial_capital
@@ -36,8 +37,8 @@ class PerformanceMetrics:
         
         excess_return = total_return - benchmark_total_return
         
-        periods = len(portfolio_values) / trading_days
-        annualized_return = (portfolio_values[-1] / initial_capital) ** (1/periods) - 1 if periods > 0 else 0
+        periods = (len(portfolio_values) - 1) / trading_days
+        annualized_return = (portfolio_values[-1] / initial_capital) ** (1/periods) - 1 if positive_equity else np.nan
         benchmark_annualized_return = (benchmark_values[-1] / benchmark_values[0]) ** (1/periods) - 1 if periods > 0 else 0
         excess_annualized_return = annualized_return - benchmark_annualized_return
         
@@ -52,7 +53,10 @@ class PerformanceMetrics:
         downside_vol = np.std(downside_returns) * np.sqrt(trading_days) if len(downside_returns) > 1 else 0
         sortino_ratio = (annualized_return - risk_free_rate) / downside_vol if downside_vol > 0 else 0
         
-        # ADDED: Benchmark Sortino Ratio Calculation
+        if not positive_equity:
+            sharpe_ratio = sortino_ratio = np.nan
+
+        # Benchmark Sortino ratio
         benchmark_downside_returns = benchmark_returns[benchmark_returns < 0]
         benchmark_downside_vol = np.std(benchmark_downside_returns) * np.sqrt(trading_days) if len(benchmark_downside_returns) > 1 else 0
         benchmark_sortino_ratio = (benchmark_annualized_return - risk_free_rate) / benchmark_downside_vol if benchmark_downside_vol > 0 else 0

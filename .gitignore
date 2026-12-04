@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+Raw_Data/
+Featured_Data/
+Featured_Data_Causal/
+Universal_Trading_Results/
+Universal_Trading_Results_Audited/

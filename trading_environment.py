@@ -43,7 +43,7 @@ class AdvancedTradingEnvironment:
         self.done = False
         self.trades = []
         self.portfolio_value_history = [self.initial_cash]
-        self.benchmark_values = []
+        self.benchmark_values = [self.initial_cash]
         
         # Reset peak tracking
         self.portfolio_peak = self.initial_cash
@@ -588,10 +588,6 @@ class AdvancedTradingEnvironment:
         gross_cost = position['shares'] * current_price
         closing_transaction_cost = gross_cost * self.transaction_cost
         total_cost = gross_cost + closing_transaction_cost
-        
-        if self.cash < total_cost:
-            print(f"WARNING: Insufficient cash to cover short position at step {self.current_step} for {position['shares']} shares. Difference: ${total_cost - self.cash:,.2f}")
-            return
         
         proceeds_received = position.get('proceeds_received', position['shares'] * position['entry_price'] * (1 - self.transaction_cost))
         
