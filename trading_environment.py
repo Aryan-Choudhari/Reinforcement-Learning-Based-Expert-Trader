@@ -8,6 +8,20 @@ import numpy as np
 class AdvancedTradingEnvironment:
     def __init__(self, data, feature_columns, scaler, config, lookback_context=40):
         self.data = data.copy()
+        self.opens = self.data["open"].to_numpy()
+        self.highs = self.data["high"].to_numpy()
+        self.lows = self.data["low"].to_numpy()
+        self.closes = self.data["close"].to_numpy()
+        self.close_returns = self.closes[1:] / self.closes[:-1] - 1
+        observation_columns = (
+            "vol_regime_numeric", "trend_alignment", "momentum_strength", "atr_pct",
+            "vol_regime_low", "vol_regime_high", "in_uptrend", "in_downtrend",
+            "in_sideways", "favorable_long_regime", "favorable_short_regime", "regime_uncertainty",
+        )
+        self.observation_rows = self.data.reindex(columns=observation_columns, fill_value=0).to_dict("records")
+        if "atr_pct" not in self.data:
+            for row in self.observation_rows:
+                row["atr_pct"] = 0.02
         self.config = config
         self.initial_cash = float(config.INITIAL_CASH)
         self.transaction_cost = config.TRANSACTION_COST
@@ -56,22 +70,15 @@ class AdvancedTradingEnvironment:
         if self.current_step >= len(self.data):
             return 0
         
-        current_price = self.data.iloc[self.current_step]['close']
+        current_price = self.closes[self.current_step]
         long_value = sum(pos['shares'] * current_price for pos in self.long_positions)
         short_value = sum(pos['shares'] * current_price for pos in self.short_positions)
         
         return long_value - short_value
 
-    def get_portfolio_value(self):
-        """
-        Calculate total portfolio value (Equity).
-        Equity = (Cash + Long Position Value) - (Short Position Liability)
-        """
-        if self.current_step >= len(self.data):
-            current_price = self.data.iloc[-1]['close']
-        else:
-            current_price = self.data.iloc[self.current_step]['close']
-        
+    def get_portfolio_value(self, price=None):
+        """Mark cash and open positions at the supplied price or current close."""
+        current_price = self.closes[min(self.current_step, len(self.closes) - 1)] if price is None else price
         long_value = sum(pos['shares'] * current_price for pos in self.long_positions)
         short_liability = sum(pos['shares'] * current_price for pos in self.short_positions)
         
@@ -109,7 +116,6 @@ class AdvancedTradingEnvironment:
         market_features = self.scaled_features[self.current_step]
         
         # Portfolio state features
-        current_price = self.data.iloc[self.current_step]['close']
         portfolio_value = self.get_portfolio_value()
         
         position_value_ratio = self.get_total_position_value() / portfolio_value if portfolio_value > 0 else 0
@@ -120,10 +126,11 @@ class AdvancedTradingEnvironment:
         volatility = self._calculate_volatility()
         trend = self._calculate_trend()
         
-        vol_regime = self.data.iloc[self.current_step].get('vol_regime_numeric', 0)
-        trend_alignment = self.data.iloc[self.current_step].get('trend_alignment', 0)
-        momentum_strength = self.data.iloc[self.current_step].get('momentum_strength', 0)
-        atr_pct = self.data.iloc[self.current_step].get('atr_pct', 0.02)
+        row = self.observation_rows[self.current_step]
+        vol_regime = row.get('vol_regime_numeric', 0)
+        trend_alignment = row.get('trend_alignment', 0)
+        momentum_strength = row.get('momentum_strength', 0)
+        atr_pct = row.get('atr_pct', 0.02)
         
         additional_features = [
             position_value_ratio, cash_ratio, position_count_ratio, momentum,
@@ -132,13 +139,13 @@ class AdvancedTradingEnvironment:
         
         # ENHANCED: Add regime features to state
         regime_features = [
-            self.data.iloc[self.current_step].get('vol_regime_low', 0),
-            self.data.iloc[self.current_step].get('vol_regime_high', 0),
-            self.data.iloc[self.current_step].get('in_uptrend', 0),
-            self.data.iloc[self.current_step].get('in_downtrend', 0),
-            self.data.iloc[self.current_step].get('favorable_long_regime', 0),
-            self.data.iloc[self.current_step].get('favorable_short_regime', 0),
-            self.data.iloc[self.current_step].get('regime_uncertainty', 0),
+            row.get('vol_regime_low', 0),
+            row.get('vol_regime_high', 0),
+            row.get('in_uptrend', 0),
+            row.get('in_downtrend', 0),
+            row.get('favorable_long_regime', 0),
+            row.get('favorable_short_regime', 0),
+            row.get('regime_uncertainty', 0),
         ]
         
         # Concatenate all features
@@ -214,7 +221,7 @@ class AdvancedTradingEnvironment:
             return True
         
         # Check individual position unrealized losses
-        current_price = self.data.iloc[self.current_step]['close']
+        current_price = self.closes[self.current_step]
         
         for position in self.long_positions:
             unrealized_loss_pct = (position['entry_price'] - current_price) / position['entry_price']
@@ -280,30 +287,31 @@ class AdvancedTradingEnvironment:
             self.done = True
             return self.get_state(), 0, True, {}
 
-        current_price = float(self.data.iloc[self.current_step]['close'])
-        portfolio_before = self.get_portfolio_value()
-        
-        # Process exits
-        self._process_enhanced_exits(current_price)
-        
-        # Execute new trades
-        trade_occurred = False
+        signal_step = self.current_step
+        fill_step = signal_step + 1
+        fill_price = self.opens[fill_step]
+        portfolio_before = self.portfolio_value_history[-1]
+        start_trade_count = len(self.trades)
+
+        # Exit signals and stop distances use data through the decision close.
+        self._process_enhanced_exits(self.closes[signal_step], fill_price, fill_step)
         if action == 1:
-            trade_occurred = self._execute_long_trade_no_leverage(current_price, action)
+            self._execute_long_trade_no_leverage(fill_price, fill_step)
         elif action == 2:
-            trade_occurred = self._execute_short_trade_no_leverage(current_price, action)
-        
-        self.current_step += 1
+            self._execute_short_trade_no_leverage(fill_price, fill_step)
+
+        self.current_step = fill_step
+        self.done = fill_step == len(self.data) - 1
+        if self.done:
+            self.liquidate_at_close()
         portfolio_after = self.get_portfolio_value()
-        
+        self.portfolio_peak = max(self.portfolio_peak, portfolio_after)
         reward = self.reward_function.calculate_enhanced_reward(
-            self, action, trade_occurred, self.current_step - 1
+            self, action, len(self.trades) > start_trade_count, fill_step
         )
-        
         self.portfolio_value_history.append(portfolio_after)
         self._update_benchmark()
 
-        self.done = self.current_step >= len(self.data) - 1
         info = {
             'trades': self.trades,
             'portfolio_before': portfolio_before,
@@ -312,7 +320,7 @@ class AdvancedTradingEnvironment:
 
         return self.get_state(), reward, self.done, info
 
-    def _process_enhanced_exits(self, current_price):
+    def _process_enhanced_exits(self, current_price, fill_price, fill_step):
         """Enhanced exit logic - SYMMETRICAL for long and short"""
         long_to_remove = []
         
@@ -335,7 +343,7 @@ class AdvancedTradingEnvironment:
             )
             
             if should_exit:
-                self._close_long_position(i, current_price, exit_reason)
+                self._close_long_position(i, fill_price, exit_reason, fill_step)
                 long_to_remove.append(i)
         
         for i in sorted(long_to_remove, reverse=True):
@@ -363,7 +371,7 @@ class AdvancedTradingEnvironment:
             )
             
             if should_exit:
-                self._close_short_position(i, current_price, exit_reason)
+                self._close_short_position(i, fill_price, exit_reason, fill_step)
                 short_to_remove.append(i)
         
         for i in sorted(short_to_remove, reverse=True):
@@ -422,7 +430,7 @@ class AdvancedTradingEnvironment:
         
         return False, None
 
-    def _execute_long_trade_no_leverage(self, current_price, action):
+    def _execute_long_trade_no_leverage(self, current_price, fill_step):
         """Execute long trade - ORIGINAL METHOD"""
         if self.current_step >= len(self.data):
             return False
@@ -460,7 +468,7 @@ class AdvancedTradingEnvironment:
         position = {
             'shares': shares_to_buy, 
             'entry_price': current_price,
-            'entry_step': self.current_step, 
+            'entry_step': fill_step,
             'stop_loss_price': stop_loss_price,
             'position_type': 'LONG',
             'cost_basis': total_cost
@@ -468,11 +476,11 @@ class AdvancedTradingEnvironment:
         self.long_positions.append(position)
         
         self._record_trade('BUY_LONG', shares_to_buy, current_price, 0, 
-                        current_price, self.current_step)
+                        current_price, fill_step, fill_step)
         
         return True
 
-    def _execute_short_trade_no_leverage(self, current_price, action):
+    def _execute_short_trade_no_leverage(self, current_price, fill_step):
         """Execute short trade - ORIGINAL METHOD"""
         if self.current_step >= len(self.data):
             return False
@@ -486,7 +494,7 @@ class AdvancedTradingEnvironment:
         if risk_per_share <= 0:
             return False
 
-        portfolio_equity = self.get_portfolio_value()
+        portfolio_equity = self.get_portfolio_value(current_price)
         if portfolio_equity <= 0:
             return False
         capital_at_risk = portfolio_equity * self.config.MAX_PORTFOLIO_RISK / self.max_positions
@@ -514,7 +522,7 @@ class AdvancedTradingEnvironment:
         position = {
             'shares': shares_to_short,
             'entry_price': current_price,
-            'entry_step': self.current_step,
+            'entry_step': fill_step,
             'stop_loss_price': stop_loss_price,
             'position_type': 'SHORT',
             'proceeds_received': net_proceeds
@@ -522,7 +530,7 @@ class AdvancedTradingEnvironment:
         self.short_positions.append(position)
 
         self._record_trade('SELL_SHORT', shares_to_short, current_price, 0,
-                        current_price, self.current_step)
+                        current_price, fill_step, fill_step)
 
         return True
 
@@ -532,8 +540,8 @@ class AdvancedTradingEnvironment:
         if lookback < 1:
             return 0
         
-        current_price = self.data.iloc[self.current_step]['close']
-        past_price = self.data.iloc[self.current_step - lookback]['close']
+        current_price = self.closes[self.current_step]
+        past_price = self.closes[self.current_step - lookback]
         return (current_price - past_price) / past_price
 
     def _calculate_volatility(self):
@@ -542,10 +550,7 @@ class AdvancedTradingEnvironment:
         if lookback < 2:
             return 0
         
-        recent_prices = self.data.iloc[max(0, self.current_step - lookback):self.current_step + 1]['close']
-        if len(recent_prices) < 2:
-            return 0
-        return np.std(recent_prices.pct_change().dropna())
+        return self.close_returns[self.current_step - lookback:self.current_step].std()
 
     def _calculate_trend(self):
         """Calculate trend with adaptive lookback"""
@@ -555,11 +560,11 @@ class AdvancedTradingEnvironment:
         if long_lookback < 2:
             return 0
         
-        short_ma = self.data.iloc[max(0, self.current_step - short_lookback):self.current_step + 1]['close'].mean()
-        long_ma = self.data.iloc[max(0, self.current_step - long_lookback):self.current_step + 1]['close'].mean()
+        short_ma = self.closes[self.current_step - short_lookback:self.current_step + 1].mean()
+        long_ma = self.closes[self.current_step - long_lookback:self.current_step + 1].mean()
         return 1 if short_ma > long_ma else -1
 
-    def _close_long_position(self, position_index, current_price, trade_type='SELL_LONG'):
+    def _close_long_position(self, position_index, current_price, trade_type='SELL_LONG', fill_step=None):
         """Close long position with exact accounting"""
         if position_index >= len(self.long_positions):
             return
@@ -576,9 +581,9 @@ class AdvancedTradingEnvironment:
         self.cash += net_proceeds
         
         self._record_trade(trade_type, position['shares'], current_price, profit, 
-                        position['entry_price'], position['entry_step'])
+                        position['entry_price'], position['entry_step'], fill_step)
 
-    def _close_short_position(self, position_index, current_price, trade_type='COVER_SHORT'):
+    def _close_short_position(self, position_index, current_price, trade_type='COVER_SHORT', fill_step=None):
         """Close short position with exact accounting"""
         if position_index >= len(self.short_positions):
             return
@@ -596,11 +601,11 @@ class AdvancedTradingEnvironment:
         self.cash -= total_cost
         
         self._record_trade(trade_type, position['shares'], current_price, profit, 
-                        position['entry_price'], position['entry_step'])
+                        position['entry_price'], position['entry_step'], fill_step)
     
-    def _record_trade(self, trade_type, shares, price, profit, entry_price, entry_step):
+    def _record_trade(self, trade_type, shares, price, profit, entry_price, entry_step, fill_step=None):
         self.trades.append({
-            'step': self.current_step,
+            'step': self.current_step if fill_step is None else fill_step,
             'type': trade_type,
             'shares': shares,
             'price': price,
@@ -609,14 +614,21 @@ class AdvancedTradingEnvironment:
             'entry_step': entry_step
         })
 
+    def liquidate_at_close(self):
+        """Settle all positions at the current close."""
+        price = self.closes[self.current_step]
+        for index in range(len(self.long_positions)):
+            self._close_long_position(index, price, "LIQUIDATE_LONG")
+        for index in range(len(self.short_positions)):
+            self._close_short_position(index, price, "LIQUIDATE_SHORT")
+        self.long_positions.clear()
+        self.short_positions.clear()
+
     def _update_benchmark(self):
-        """Update benchmark starting from step 0"""
-        if self.current_step < len(self.data):
-            benchmark_price = self.data.iloc[self.current_step]['close']
-            initial_benchmark_price = self.data.iloc[0]['close']
-            benchmark_shares = self.initial_cash / initial_benchmark_price
-            benchmark_value = benchmark_shares * benchmark_price
-            self.benchmark_values.append(benchmark_value)
+        """Buy at the first executable open, mark daily, and sell at the final close."""
+        shares = self.initial_cash / (self.opens[1] * (1 + self.transaction_cost))
+        value = shares * self.closes[self.current_step]
+        self.benchmark_values.append(value * (1 - self.transaction_cost) if self.done else value)
 
     @property
     def positions(self):

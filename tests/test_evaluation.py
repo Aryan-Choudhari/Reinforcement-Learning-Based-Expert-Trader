@@ -45,9 +45,10 @@ class EvaluationTests(unittest.TestCase):
             result = trainer._evaluate_on_all_stocks(None, {"stock": data}, cols, scaler)["stock"]
             env = result["env"]
             self.assertEqual(result["actions"], {1: len(data) - 1})
-            np.testing.assert_allclose(
-                env.benchmark_values, config.INITIAL_CASH * data["close"] / data["close"].iloc[0]
-            )
+            shares = config.INITIAL_CASH / (data["open"].iloc[1] * (1 + config.TRANSACTION_COST))
+            expected = [config.INITIAL_CASH, *list(shares * data["close"].iloc[1:])]
+            expected[-1] *= 1 - config.TRANSACTION_COST
+            np.testing.assert_allclose(env.benchmark_values, expected)
             self.assertEqual(len(result["portfolio"]), len(env.benchmark_values))
             self.assertEqual(result["final_value"], env.cash)
             self.assertEqual(env.positions, [])
@@ -57,7 +58,7 @@ class EvaluationTests(unittest.TestCase):
             audit = pd.read_csv(Path(output) / "policy_audit.csv")
         self.assertEqual(set(audit["policy"]), {"example", "always_long_entry"})
         self.assertTrue((audit["long_entry_signals"] == len(data) - 1).all())
-        self.assertAlmostEqual(audit["buy_and_hold_return"].iloc[0], data["close"].iloc[-1] / data["close"].iloc[0] - 1)
+        self.assertAlmostEqual(audit["buy_and_hold_return"].iloc[0], expected[-1] / config.INITIAL_CASH - 1)
 
     def test_terminal_short_liability_is_settled_even_if_cash_is_insufficient(self):
         data = sample_bars(4)
@@ -68,10 +69,38 @@ class EvaluationTests(unittest.TestCase):
         env.cash = 10
         env.short_positions = [{"shares": 1, "entry_price": 90, "entry_step": 0}]
         last_price = data["close"].iloc[-1]
-        with TemporaryDirectory() as output:
-            trainer = UniversalMultiStockTrainer(config, save_dir=output)
-            trainer._liquidate_positions(env)
+        env.liquidate_at_close()
         self.assertAlmostEqual(env.cash, 10 - last_price * (1 + config.TRANSACTION_COST))
-        self.assertEqual(env.cash, env.portfolio_value_history[-1])
         self.assertEqual(env.trades[-1]["type"], "LIQUIDATE_SHORT")
+        self.assertEqual(env.positions, [])
+
+
+    def test_entry_uses_next_open_and_only_signal_bar_data(self):
+        data = sample_bars(5)
+        data.loc[1, "open"] = 112
+        modified = data.copy()
+        modified.loc[1, ["high", "low", "close"]] = [200, 80, 170]
+        config = TradingConfig()
+        scaler = StandardScaler().fit(data[["open"]])
+        first = AdvancedTradingEnvironment(data, ["open"], scaler, config)
+        second = AdvancedTradingEnvironment(modified, ["open"], scaler, config)
+        first.step(1)
+        second.step(1)
+        self.assertEqual(first.trades[0]["price"], 112)
+        self.assertEqual(first.trades[0]["step"], 1)
+        self.assertEqual(first.trades[0], second.trades[0])
+        self.assertEqual(first.long_positions[0]["stop_loss_price"], second.long_positions[0]["stop_loss_price"])
+
+    def test_exit_signals_fill_at_the_following_open(self):
+        data = sample_bars(5)
+        data.loc[1, "close"] = 80
+        data.loc[2, "open"] = 78
+        config = TradingConfig()
+        scaler = StandardScaler().fit(data[["open"]])
+        env = AdvancedTradingEnvironment(data, ["open"], scaler, config)
+        env.step(1)
+        self.assertEqual(len(env.trades), 1)
+        env.step(0)
+        self.assertEqual(env.trades[-1]["price"], 78)
+        self.assertEqual(env.trades[-1]["step"], 2)
         self.assertEqual(env.positions, [])

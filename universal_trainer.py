@@ -1,6 +1,7 @@
 from collections import Counter
 
 import numpy as np
+import torch
 import pandas as pd
 import os
 from sklearn.preprocessing import StandardScaler
@@ -26,12 +27,16 @@ def _train_single_model_wrapper(model_name, train_stocks, val_stocks, common_fea
         config = TradingConfig()
         for key, value in config_dict.items():
             setattr(config, key, value)
+        random.seed(config.SEED)
+        np.random.seed(config.SEED)
+        torch.manual_seed(config.SEED)
+        torch.set_num_threads(1)
         
         print(f"[Process-{os.getpid()}] Starting training for: {model_name}")
         
         # 1. Get feature columns assigned to this model
         model_feature_assignments = FeatureGroupConfig.get_model_feature_assignments()
-        group_name = model_feature_assignments[model_name]
+        group_name = config.FEATURE_GROUP or model_feature_assignments[model_name]
         group_config = FeatureGroupConfig.get_group(group_name)
         model_feature_columns = FeatureGroupConfig.filter_features(
             common_features, group_config['features']
@@ -136,18 +141,6 @@ class UniversalMultiStockTrainer:
         print(f"UNIVERSAL TRAINING: {model_name.upper()}")
         print(f"{'='*60}")
         
-        train_benchmarks = {}
-        val_benchmarks = {}
-        
-        for stock_name in train_stocks.keys():
-            train_data = train_stocks[stock_name]
-            val_data = val_stocks[stock_name]
-            close_col = 'close'
-            if close_col in train_data.columns and not train_data.empty:
-                 train_benchmarks[stock_name] = (train_data[close_col].iloc[-1] / train_data[close_col].iloc[0] - 1) * 100
-            if close_col in val_data.columns and not val_data.empty:
-                val_benchmarks[stock_name] = (val_data[close_col].iloc[-1] / val_data[close_col].iloc[0] - 1) * 100
-        
         train_envs = {stock_name: AdvancedTradingEnvironment(train_stocks[stock_name], feature_columns, universal_scaler, self.config) for stock_name in train_stocks.keys()}
         for env in train_envs.values():
             env.training = True
@@ -185,7 +178,7 @@ class UniversalMultiStockTrainer:
                     state = next_state
                     episode_steps += 1
                     
-                    if len(agent.memory) > self.config.BATCH_SIZE and episode_steps % 4 == 0:
+                    if len(agent.memory) > self.config.BATCH_SIZE and episode_steps % self.config.REPLAY_INTERVAL == 0:
                         agent.replay()
                         agent.soft_update_target_network()
             
@@ -193,7 +186,7 @@ class UniversalMultiStockTrainer:
                 train_results = self._evaluate_on_all_stocks(agent, train_stocks, feature_columns, universal_scaler)
                 val_results = self._evaluate_on_all_stocks(agent, val_stocks, feature_columns, universal_scaler)
                 
-                universal_score = self._calculate_universal_score(train_results, val_results, train_benchmarks, val_benchmarks)
+                universal_score = self._calculate_universal_score(train_results, val_results)
                 
                 if universal_score > best_universal_score:
                     best_universal_score = universal_score
@@ -211,7 +204,7 @@ class UniversalMultiStockTrainer:
         
         return {
             'model_name': model_name,
-            'feature_group': self.model_feature_assignments[model_name],
+            'feature_group': self.config.FEATURE_GROUP or self.model_feature_assignments[model_name],
             'num_features': len(feature_columns),
             'best_universal_score': best_universal_score,
             'model_path': model_save_path,
@@ -283,14 +276,13 @@ class UniversalMultiStockTrainer:
                 action = agent.act(state, training=False) if agent is not None else 1
                 actions[action] += 1
                 state, _, done, _ = env.step(action)
-            self._liquidate_positions(env)
             portfolio = np.array(env.portfolio_value_history)
             final_value = portfolio[-1]
             total_return = (final_value - self.config.INITIAL_CASH) / self.config.INITIAL_CASH
             results[stock_name] = {'final_value': final_value, 'total_return': total_return, 'trades': len(env.trades), 'env': env, 'portfolio': portfolio, 'actions': actions}
         return results
 
-    def _calculate_universal_score(self, train_results, val_results, train_benchmarks, val_benchmarks):
+    def _calculate_universal_score(self, train_results, val_results):
         train_returns = [r['total_return'] for r in train_results.values()]
         val_returns = [r['total_return'] for r in val_results.values()]
         avg_train_return = np.mean(train_returns) if train_returns else 0
@@ -298,32 +290,16 @@ class UniversalMultiStockTrainer:
         train_consistency = 1 / (1 + np.std(train_returns)) if train_returns else 0
         val_consistency = 1 / (1 + np.std(val_returns)) if val_returns else 0
         generalization = 1 - abs(avg_train_return - avg_val_return)
-        train_beat_rate = self._count_beating_benchmark(train_results, train_benchmarks) / len(train_results) if train_results else 0
-        val_beat_rate = self._count_beating_benchmark(val_results, val_benchmarks) / len(val_results) if val_results else 0
+        train_beat_rate = self._count_beating_benchmark(train_results) / len(train_results) if train_results else 0
+        val_beat_rate = self._count_beating_benchmark(val_results) / len(val_results) if val_results else 0
         score = (avg_train_return * 0.25 + avg_val_return * 0.35 + train_consistency * 0.10 + val_consistency * 0.10 + generalization * 0.10 + train_beat_rate * 0.05 + val_beat_rate * 0.05)
         return score
 
-    def _count_beating_benchmark(self, results, benchmarks):
-        count = 0
-        for stock_name, result in results.items():
-            if stock_name in benchmarks:
-                agent_return = result['total_return'] * 100
-                benchmark_return = benchmarks[stock_name]
-                if agent_return > benchmark_return:
-                    count += 1
-        return count
+    @staticmethod
+    def _count_beating_benchmark(results):
+        return sum(result['final_value'] > result['env'].benchmark_values[-1] for result in results.values())
 
-    def _liquidate_positions(self, env):
-        last_price = env.data['close'].iloc[-1]
-        for index in range(len(env.long_positions)):
-            env._close_long_position(index, last_price, 'LIQUIDATE_LONG')
-        for index in range(len(env.short_positions)):
-            env._close_short_position(index, last_price, 'LIQUIDATE_SHORT')
-        env.long_positions.clear()
-        env.short_positions.clear()
-        env.portfolio_value_history[-1] = env.cash
-
-    def evaluate_universal_models_on_test(self, test_stocks):
+    def evaluate_universal_models_on_test(self, test_stocks, charts=True):
         print("\n" + "="*80)
         print(f"EVALUATING UNIVERSAL MODELS ON {len(test_stocks)} TEST STOCKS")
         print("="*80)
@@ -346,7 +322,7 @@ class UniversalMultiStockTrainer:
                 print(f"  Total Trades: {total_trades}")
                 print("  Generating performance charts...")
                 visualizer = TradingVisualizer()
-                for stock_name, result in stock_results.items():
+                for stock_name, result in (stock_results.items() if charts else ()):
                     try:
                         stock_charts_dir = os.path.join(self.save_dir, 'test_charts', stock_name)
                         os.makedirs(stock_charts_dir, exist_ok=True)
@@ -391,7 +367,9 @@ class UniversalMultiStockTrainer:
                     'buy_and_hold_sharpe': metrics['benchmark_sharpe_ratio'],
                     'buy_and_hold_max_drawdown': metrics['benchmark_max_drawdown'],
                 })
-        pd.DataFrame(records).to_csv(os.path.join(self.save_dir, 'policy_audit.csv'), index=False)
+        audit = pd.DataFrame(records)
+        audit.to_csv(os.path.join(self.save_dir, 'policy_audit.csv'), index=False)
+        return audit
 
 def generate_universal_comparison_report(test_results, save_path):
     """Generate comparison report for universal models"""

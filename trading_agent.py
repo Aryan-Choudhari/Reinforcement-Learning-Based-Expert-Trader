@@ -24,6 +24,7 @@ class IndividualTradingAgent:
         # Initialize memory and exploration
         self.memory = deque(maxlen=config.MEMORY_SIZE)
         self.priorities = deque(maxlen=config.MEMORY_SIZE)
+        self.max_priority = 1.0
         self.alpha = 0.6
         self.beta = 0.4
         self.beta_increment = 0.001
@@ -61,16 +62,13 @@ class IndividualTradingAgent:
 
     def act(self, state, training=True):
         """Action selection with epsilon-greedy"""
-        # Update epsilon
-        decay_progress = self.steps_done / self.epsilon_decay_steps
-        self.epsilon = self.epsilon_end + (self.epsilon_start - self.epsilon_end) * \
-                      math.exp(-3 * decay_progress)
-        self.steps_done += 1
-        
-        # Epsilon-greedy exploration
-        if training and np.random.rand() <= self.epsilon:
-            return random.randrange(self.action_size)
-        
+        if training:
+            decay_progress = self.steps_done / self.epsilon_decay_steps
+            self.epsilon = self.epsilon_end + (self.epsilon_start - self.epsilon_end) * math.exp(-3 * decay_progress)
+            self.steps_done += 1
+            if np.random.rand() <= self.epsilon:
+                return random.randrange(self.action_size)
+
         # Get Q-values from model
         state_tensor = torch.FloatTensor(state).unsqueeze(0).to(self.device)
         
@@ -89,9 +87,8 @@ class IndividualTradingAgent:
 
     def remember(self, state, action, reward, next_state, done):
         """Store experience in memory"""
-        max_priority = max(self.priorities) if self.priorities else 1.0
         self.memory.append((state, action, reward, next_state, done))
-        self.priorities.append(max_priority)
+        self.priorities.append(self.max_priority)
 
     def replay(self):
         """Experience replay with prioritized sampling"""
@@ -129,6 +126,7 @@ class IndividualTradingAgent:
         for i, idx in enumerate(indices):
             self.priorities[idx] = td_errors[i] + 1e-5
         
+        self.max_priority = max(self.max_priority, float(np.max(td_errors)) + 1e-5)
         return loss
 
     def _train_step(self, states, actions, rewards, next_states, dones, weights):

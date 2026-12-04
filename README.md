@@ -22,6 +22,7 @@ I started with agents trained separately on each stock, then trained one agent p
 - [2. Sharing training across stocks](#2-sharing-training-across-stocks)
 - [3. Replaying the identical results](#3-replaying-the-identical-results)
 - [4. Fixing the evaluation](#4-fixing-the-evaluation)
+- [Re-evaluate the three architectures](#re-evaluate-the-three-architectures)
 - [Run locally](#run-locally)
 - [Archived benchmark results](#archived-benchmark-results)
 - [What I would test next](#what-i-would-test-next)
@@ -50,12 +51,22 @@ The LSTM was different. Its saved aggregate figures were close, but the CPU repl
 
 Two archived reports gave different buy-and-hold returns. One computed a return on rolling-normalized prices. The other omitted the first test close when measuring benchmark returns. The original evaluator also counted terminal liquidations without reflecting their closing fees in the final portfolio value.
 
-- **Align the benchmark.** Buy and hold uses actual close prices from the first through the last test bar, with an initial mark matching the model's initial capital. The benchmark is a frictionless price return.
-- **Settle the terminal trade.** The portfolio's last mark is the remaining cash after liquidation and fees. Short liabilities are paid even if the final cash balance is negative.
+- **Trade after the decision bar.** Entries and rule-based exits decided at the close fill at the next open. Stop distances use only data available at decision time. The final open is executable, and any positions still open are settled at the final close.
+- **Align buy and hold and settle terminal trades.** The benchmark starts with the same cash, buys at the first executable open, and sells at the final close with the same fee rate on both sides. It uses fractional shares. The simulator also pays short liabilities even if the final cash balance becomes negative.
 - **Keep the comparison visible.** Each fresh run writes `policy_audit.csv` with the actual test dates, counts for each requested action, trade events, and per-stock metrics for the trained models and the always-long-entry policy. The benchmark columns report the same buy-and-hold calculation for each policy.
 - **Remove known sources of future information.** The regime threshold uses volatility observed before the current row. Missing feature values use earlier values or a fixed warm-up fill instead of taking values from later rows. The default workflow writes a separate feature cache and results directory so that archived features and reports are preserved.
 
-These changes address the identified preparation and accounting bugs. A model still observes information from the current bar and can request a trade priced at that same close. That execution convention, the single historical holdout, and differences in feature assignments limit what I can infer from the current setup. The archived scores below come from the original simulator. A fresh full-history training and evaluation under the revised pipeline is still needed before reporting a revised ranking.
+A next-open fill is still a simulation. It makes no separate allowance for market impact, borrow fees, or gaps between the open and an executable quote. Stops are checked at the close and can fill through their trigger. The test stocks and dates were already used in the earlier project, so this is a historical re-evaluation of the same period.
+
+## Re-evaluate the three architectures
+
+I use the same comprehensive feature set for all three architectures in this comparison. The three seeds and equal training budget are fixed before evaluation. This is a short training study across the full available daily history. I retain the outcome of every seed and compare each policy with the same-execution always-long-entry rule and buy and hold.
+
+```bash
+CUDA_VISIBLE_DEVICES="" python research_run.py --raw-data Raw_Data --output study-output --episodes 6 --seeds 11 23 47
+```
+
+The comparison command requires common training, validation, and test windows across stocks. It records input hashes, dependency versions, settings, and stock order in `protocol.json`. It writes per-stock action counts and benchmark comparisons in `policy_audit.csv` and per-seed means in `summary.csv`. These are arithmetic means across separately simulated stock accounts, with each stock weighted equally.
 
 ## Run locally
 
@@ -135,7 +146,7 @@ The return and trade-count ranking comes from the archived 18-stock run and uses
 
 ## What I would test next
 
-I would freeze the benchmark, feature set, costs, and checkpoint-selection rule before opening a new holdout. I would use a fill after the decision bar, log decisions and executed orders, and compare each model with buy and hold and a fixed entry policy. I would vary architectures with features held fixed, repeat across seeds, and test a separate group of stocks. Then I would consider the earlier higher-frequency idea with a slower signal schedule and its own fill assumptions. I would want paper-trading evidence before treating a historical result as actionable. Past performance does not guarantee future results.
+I would freeze the benchmark, feature set, costs, and checkpoint-selection rule before opening a new holdout. I would run the same next-open and benchmark protocol on a separate group of stocks and on later data. I would test a longer training budget using validation results, then freeze it for the new holdout. Then I would consider the earlier higher-frequency idea with a slower signal schedule and its own fill assumptions. I would want paper-trading evidence before treating a historical result as actionable. Past performance does not guarantee future results.
 
 ## License
 

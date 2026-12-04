@@ -153,7 +153,7 @@ def load_all_featured_data(featured_data_folder='Featured_Data_Causal', min_samp
     print(f"{'='*80}")
     
     pattern = os.path.join(featured_data_folder, '*_featured.csv')
-    all_files = glob.glob(pattern)
+    all_files = sorted(glob.glob(pattern), reverse=True)
     
     if not all_files:
         print(f"No featured data files found in '{featured_data_folder}'")
@@ -325,6 +325,16 @@ def generate_benchmark_comparison_reports(test_results, config):
         
         print(f"{'-'*62}")
 
+def prepare_environment_data(prepared_stocks, data_handler):
+    common_features = data_handler.get_common_features(prepared_stocks)
+    required = ['open', 'high', 'low', 'close', 'timestamp', 'volume']
+    stocks = {
+        name: frame[list(dict.fromkeys(common_features + [col for col in required if col in frame]))].copy()
+        for name, frame in prepared_stocks.items()
+    }
+    return stocks, common_features
+
+
 def universal_training_workflow(featured_data_folder='Featured_Data_Causal',
                                 results_folder='Universal_Trading_Results_Audited', config=None):
     """Main workflow for universal training across all stocks"""
@@ -351,32 +361,10 @@ def universal_training_workflow(featured_data_folder='Featured_Data_Causal',
     data_handler = UniversalDataHandler(config)
     prepared_stocks = data_handler.prepare_all_stocks_for_universal_training(all_stock_data)
     
-    # Step 3: Get common universal features across all stocks
-    common_features = data_handler.get_common_features(prepared_stocks)
-    
+    final_stocks_for_env, common_features = prepare_environment_data(prepared_stocks, data_handler)
     if len(common_features) < 10:
         print(f"ERROR: Only {len(common_features)} common features found. Need at least 10.")
-        print(f"Common features: {common_features}")
         return
-    
-    print(f"\n✓ Using {len(common_features)} common universal features for training")
-    
-    # Step 4: CORRECTED - Create final dataframes for the environment
-    # Ensure they contain BOTH model features AND essential environment columns (OHLC).
-    final_stocks_for_env = {}
-    env_required_cols = ['open', 'high', 'low', 'close', 'timestamp', 'volume', 'close_normalized']
-    
-    for stock_name, stock_data in prepared_stocks.items():
-        # Identify which of the required env columns are actually in this stock's data
-        env_cols_present = [col for col in env_required_cols if col in stock_data.columns]
-        
-        # Combine model features and essential env columns, removing duplicates
-        final_cols = list(set(common_features + env_cols_present))
-        
-        # Create the final dataframe for this stock
-        final_stocks_for_env[stock_name] = stock_data[final_cols].copy()
-        
-        print(f"  {stock_name}: {len(final_stocks_for_env[stock_name])} rows, {len(common_features)} model features")
 
     # Step 5: Initialize universal trainer
     print("\n" + "="*80)
@@ -555,9 +543,9 @@ def generate_per_stock_analysis(test_results, test_stocks, results_folder):
                 stock_row[f"{model_name}_Return_%"] = return_pct
                 stock_row[f"{model_name}_Trades"] = stock_result['trades']
         
-        close = test_stocks[stock_name]['close']
-        benchmark_return = (close.iloc[-1] / close.iloc[0] - 1) * 100
-        stock_row['Benchmark_Return_%'] = benchmark_return
+        env = next(result['stock_results'][stock_name]['env'] for result in test_results
+                   if stock_name in result['stock_results'])
+        stock_row['Benchmark_Return_%'] = (env.benchmark_values[-1] / env.initial_cash - 1) * 100
         
         # Find best model for this stock
         model_returns = [stock_row.get(f"{m}_Return_%", -999) for m in model_names]
