@@ -1,0 +1,7 @@
+matplotlib
+numpy
+pandas<3
+pandas-ta
+scikit-learn
+torch
+tqdm

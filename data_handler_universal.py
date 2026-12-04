@@ -9,7 +9,7 @@ import warnings
 from sklearn.preprocessing import StandardScaler
 import re
 from tqdm import tqdm
-import pandas_ta as ta
+import pandas_ta  # Registers the DataFrame .ta accessor
 
 warnings.filterwarnings('ignore')
 
@@ -137,7 +137,7 @@ class UniversalDataHandler:
         
         df['vol_regime_low'] = (volatility < vol_percentiles * 0.7).astype(int)
         df['vol_regime_high'] = (volatility > vol_percentiles * 1.3).astype(int)
-        df['vol_regime_medium'] = (~df['vol_regime_low'] & ~df['vol_regime_high']).astype(int)
+        df['vol_regime_medium'] = (df['vol_regime_low'].eq(0) & df['vol_regime_high'].eq(0)).astype(int)
         
         # Volatility trend (increasing/decreasing)
         df['vol_trend'] = volatility.diff().rolling(5).mean()
@@ -149,7 +149,7 @@ class UniversalDataHandler:
         df['trend_strength'] = (sma_20 - sma_50) / (sma_50 + 1e-8)
         df['in_uptrend'] = (df['trend_strength'] > 0.02).astype(int)
         df['in_downtrend'] = (df['trend_strength'] < -0.02).astype(int)
-        df['in_sideways'] = (~df['in_uptrend'] & ~df['in_downtrend']).astype(int)
+        df['in_sideways'] = (df['in_uptrend'].eq(0) & df['in_downtrend'].eq(0)).astype(int)
         
         # Trend persistence (days in current trend)
         trend_direction = (df['trend_strength'] > 0).astype(int)
@@ -190,7 +190,7 @@ class UniversalDataHandler:
         
         # 7. REGIME TRANSITION DETECTION
         # Detect when regime is changing (high uncertainty)
-        vol_std = volatility.std()
+        vol_std = volatility.shift(1).expanding(min_periods=20).std()
         df['regime_uncertainty'] = (
             ((df['vol_trend'].abs() > vol_std) | (df['trend_days'] < 5))
         ).astype(int)
@@ -251,43 +251,41 @@ class UniversalDataHandler:
         print(f"Data preparation complete: {len(df)} rows ready for feature generation")
         
         # Define technical indicators strategy
-        custom_strategy = ta.Strategy(
-            name="Universal_Strategy",
-            ta=[
-                # Oscillators (0-100 bounded - scale invariant)
-                {"kind": "rsi", "length": 14},
-                {"kind": "stoch", "k": 14, "d": 3},
-                {"kind": "cci", "length": 14},
-                {"kind": "roc", "length": 10},
-                {"kind": "willr", "length": 14},
-                {"kind": "stochrsi", "length": 14},
-                {"kind": "ao"},
-                {"kind": "mom", "length": 10},
-                
-                # Trend indicators
-                {"kind": "sma", "length": 10},
-                {"kind": "sma", "length": 20},
-                {"kind": "ema", "length": 10},
-                {"kind": "ema", "length": 20},
-                {"kind": "macd", "fast": 12, "slow": 26, "signal": 9},
-                {"kind": "adx", "length": 14},
-                {"kind": "aroon", "length": 14},
-                
-                # Volatility indicators
-                {"kind": "bbands", "length": 20, "std": 2},
-                {"kind": "atr", "length": 14},
-                
-                # Volume indicators
-                {"kind": "obv"},
-                {"kind": "mfi", "length": 14},
-                {"kind": "cmf", "length": 20},
-                {"kind": "efi", "length": 13},
-            ]
-        )
-        
-        # Apply indicators
-        df.ta.strategy(custom_strategy)
-        
+        indicators = [
+            # Oscillators (0-100 bounded - scale invariant)
+            {"kind": "rsi", "length": 14},
+            {"kind": "stoch", "k": 14, "d": 3},
+            {"kind": "cci", "length": 14},
+            {"kind": "roc", "length": 10},
+            {"kind": "willr", "length": 14},
+            {"kind": "stochrsi", "length": 14},
+            {"kind": "ao"},
+            {"kind": "mom", "length": 10},
+
+            # Trend indicators
+            {"kind": "sma", "length": 10},
+            {"kind": "sma", "length": 20},
+            {"kind": "ema", "length": 10},
+            {"kind": "ema", "length": 20},
+            {"kind": "macd", "fast": 12, "slow": 26, "signal": 9},
+            {"kind": "adx", "length": 14},
+            {"kind": "aroon", "length": 14},
+
+            # Volatility indicators
+            {"kind": "bbands", "length": 20, "std": 2},
+            {"kind": "atr", "length": 14},
+
+            # Volume indicators
+            {"kind": "obv"},
+            {"kind": "mfi", "length": 14},
+            {"kind": "cmf", "length": 20},
+            {"kind": "efi", "length": 13},
+        ]
+        for indicator in indicators:
+            parameters = dict(indicator)
+            kind = parameters.pop("kind")
+            getattr(df.ta, kind)(append=True, **parameters)
+
         # Add universal features
         df = self.calculate_universal_features(df)
         
@@ -361,7 +359,7 @@ class UniversalDataHandler:
         volume_indicators = ['OBV', 'MFI_14', 'CMF_20', 'EFI_13']
         for col in volume_indicators:
             if col in df.columns:
-                df[col] = df[col].fillna(method='ffill').fillna(method='bfill')
+                df[col] = df[col].ffill()
         
         momentum_indicators = ['RSI_14', 'CCI_14_0.015', 'WILLR_14']
         for col in momentum_indicators:
@@ -382,10 +380,10 @@ class UniversalDataHandler:
             if col in df.columns:
                 df[col] = df[col].fillna(0)
         
-        # Forward fill remaining
+        # Use trailing observations and zero for unresolved warm-up values
         for col in df.columns:
             if df[col].isnull().any():
-                df[col] = df[col].fillna(method='ffill').fillna(method='bfill').fillna(0)
+                df[col] = df[col].ffill().fillna(0)
         
         final_nan_count = df.isnull().sum().sum()
         if final_nan_count > 0:
@@ -607,8 +605,8 @@ class UniversalDataHandler:
                 data = data.sort_values('timestamp').reset_index(drop=True)
             
             data.replace([np.inf, -np.inf], np.nan, inplace=True)
-            data.fillna(method='ffill', inplace=True)
-            data.fillna(method='bfill', inplace=True)
+            data.dropna(subset=['open', 'high', 'low', 'close', 'volume'], inplace=True)
+            data.ffill(inplace=True)
             data.fillna(0, inplace=True)
         
         print(f"Loaded data. Shape: {data.shape}")

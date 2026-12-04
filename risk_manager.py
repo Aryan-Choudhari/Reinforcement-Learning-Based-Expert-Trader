@@ -2,7 +2,6 @@
 Advanced risk management for trading positions
 """
 import numpy as np
-import pandas as pd
 
 class AdvancedRiskManager:
     def __init__(self, config):
@@ -84,13 +83,8 @@ class AdvancedRiskManager:
         if lookback < 2:
             return 0.2
 
-        prices = env.data.iloc[current_step-lookback:current_step+1]['close']
-        returns = prices.pct_change().dropna()
-        
-        if len(returns) < 2:
-            return 0.2
-
-        return returns.std() * np.sqrt(252)
+        returns = env.close_returns[current_step - lookback:current_step]
+        return returns.std(ddof=1) * np.sqrt(252)
 
     def _calculate_atr(self, env, period=14):
         """Calculate Average True Range"""
@@ -98,15 +92,15 @@ class AdvancedRiskManager:
         lookback = min(period, current_step)
         
         if lookback < 2:
-            return env.data.iloc[current_step]['close'] * 0.015
+            return env.closes[current_step] * 0.015
 
-        data_slice = env.data.iloc[current_step-lookback:current_step+1]
-        
-        high_low = data_slice['high'] - data_slice['low']
-        high_close = abs(data_slice['high'] - data_slice['close'].shift(1))
-        low_close = abs(data_slice['low'] - data_slice['close'].shift(1))
-        
-        true_range = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
-        atr = true_range.mean()
-        
-        return atr if not np.isnan(atr) else data_slice['close'].iloc[-1] * 0.015
+        start = current_step - lookback
+        end = current_step + 1
+        true_range = env.highs[start:end] - env.lows[start:end]
+        previous_close = env.closes[start:end - 1]
+        true_range[1:] = np.maximum.reduce((
+            true_range[1:],
+            np.abs(env.highs[start + 1:end] - previous_close),
+            np.abs(env.lows[start + 1:end] - previous_close),
+        ))
+        return true_range.mean()

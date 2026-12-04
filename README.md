@@ -1,252 +1,131 @@
-# Universal Multi-Stock Trading System
+# What nine DQN traders actually learned
 
-A multi-model reinforcement learning framework for universal stock trading that learns generalized trading patterns across diverse assets and market regimes.
+**Aryan Choudhari** · MS Financial Engineering, NYU Tandon · [aryanchoudhari09@gmail.com](mailto:aryanchoudhari09@gmail.com)
+
+I started with agents trained separately on each stock, then trained one agent per architecture across multiple US stocks. I wanted to see whether sharing experience across stocks would produce different trading decisions on later dates. The most useful result came when I replayed the three models tied for first place. All three made the same decision throughout the test.
 
 > **Disclaimer**  
 > This project is strictly for research and educational purposes. It is not financial advice. Always use paper trading and proper risk controls before any real-world deployment.
 
----
+## Results at a glance
 
-## Table of Contents
+| Question | What I found |
+|---|---|
+| Did three models tie? | Yes. The archived checkpoints for `simple_residual`, `deep_dueling`, and `attention` each reproduced **+37.87% average return** and **4,624 trade events** across the 18 test stocks under the original simulator. |
+| What did those policies learn? | Each model requested a long entry on all **8,694** decisions. A fixed always-long-entry policy reproduced their actions, trades, and portfolio paths on every stock under the same execution rules. |
+| Was the test on unseen stocks? | I tested on the final 20% of each of the same 18 stocks, from **September 12, 2023 to August 15, 2025**. This was a chronological holdout of rows for known stocks. |
+| Did the fresh next-open runs show an edge? | Buy and hold returned **+42.33%**. The fixed long-entry policy returned **+37.62%**. All nine DQN runs fell below buy and hold. The best single run was attention at **+37.96%**, and its advantage over the fixed policy appeared in only one seed. |
 
-- [About the Project](#about-the-project)
-- [Core Innovations](#core-innovations)
-- [System Architecture](#system-architecture)
-- [Getting Started](#getting-started)
-  - [Prerequisites](#prerequisites)
-  - [Installation](#installation)
-- [Usage Workflow](#usage-workflow)
-- [Configuration](#configuration)
-- [Performance Evaluation](#performance-evaluation)
-- [Key Features](#key-features)
-- [Future Development](#future-development)
-- [Important Notes](#important-notes)
-- [Contributing](#contributing)
-- [License](#license)
+## Contents
 
----
+- [1. Starting with separate agents](#1-starting-with-separate-agents)
+- [2. Sharing training across stocks](#2-sharing-training-across-stocks)
+- [3. Replaying the identical results](#3-replaying-the-identical-results)
+- [4. Fixing the evaluation](#4-fixing-the-evaluation)
+- [Re-evaluate the three architectures](#re-evaluate-the-three-architectures)
+- [Run locally](#run-locally)
+- [Archived benchmark results](#archived-benchmark-results)
+- [What I would test next](#what-i-would-test-next)
 
-## About the Project
+## 1. Starting with separate agents
 
-Most algorithmic trading systems are trained on a single asset, which often leads to overfitting and poor generalization.  
-This project introduces a **Universal Multi-Stock Training** paradigm where reinforcement learning agents are trained jointly across multiple stocks.
+My early experiments trained and evaluated models one stock at a time. The archived sequential version kept separate checkpoints for each stock. That made it possible to inspect individual runs, but it left open whether the behavior depended on the stock I trained on. I moved to a shared agent to test performance on later data after training on different price histories.
 
-The system is designed to:
+## 2. Sharing training across stocks
 
-- Learn cross-asset trading behaviors
-- Generalize to unseen stocks
-- Adapt to changing market regimes
-- Compare multiple neural architectures under identical conditions
+The universal version trains one agent per architecture. Each training episode revisits the available stocks and feeds their transitions into the same replay buffer. I split each stock chronologically into 60% training, 20% validation, and 20% testing. Each model's scaler is fitted on the training rows. The validation and training results inform checkpoint selection, and the test rows are evaluated afterward.
 
----
+I compared nine architectures across six feature groups. The agents chose among hold, request a long entry, and request a short entry. The environment handled exits, position limits, cash availability, and stops. That distinction matters because repeated long-entry requests can still produce many opens and closes. The simulator charges `TRANSACTION_COST = 0.0006` (0.06% per side). A separate slippage assumption is [OWNER TO FILL].
 
-## Core Innovations
+I parallelized training by architecture. The architecture and feature set varied together, so the ranking alone could not tell me which accounted for a difference between models. And because the same stocks appear in training and testing, this experiment did not measure generalization to unseen securities.
 
-### Universal Multi-Stock Training
+## 3. Replaying the identical results
 
-- Joint training across multiple stocks
-- Cross-asset validation of learned behavior
-- Reduced single-asset bias
-- Improved robustness to regime shifts
+The aggregate rows for the three top models matched much more closely than I expected. I checked how evaluation selected actions and loaded checkpoints. Each model loaded a separate checkpoint, and test actions came from the model's highest Q-value with exploration disabled.
 
-### Multi-Architecture Training
+The original output log and per-stock reports showed the same returns and trade counts on every test stock for those models. I reloaded the three checkpoints on CPU and compared per-stock action sequences, trades, and portfolio paths. Each model always requested a long entry. I then replaced the network with a fixed long-entry request and matched all three traces. The environment's exit and sizing rules explain how the same request generated an active trading path. The replay verifies the historical tie and gives me no evidence that learned action selection added value in that run.
 
-The framework trains **nine independent neural architectures**.
+The LSTM was different. Its saved aggregate figures were close, but the CPU replay diverged on two stocks. Rechecking those stocks on CUDA matched one of them. I also could not reproduce the reported risk table from the archived per-stock averages, so I leave those figures below as a record of what I originally reported.
 
-**Simple models**
-- SimpleDQN
-- SimpleDropoutDQN
-- SimpleResidualDQN
+## 4. Fixing the evaluation
 
-**Balanced models**
-- DuelingDQN
-- LSTMDQN
-- AttentionDQN
+Two archived reports gave different buy-and-hold returns. One computed a return on rolling-normalized prices. The other omitted the first test close when measuring benchmark returns. The original evaluator also counted terminal liquidations without reflecting their closing fees in the final portfolio value.
 
-**Advanced models**
-- DeepDuelingDQN
-- TransformerDQN
-- HybridCNNLSTMDQN
+- **Trade after the decision bar.** Entries and rule-based exits decided at the close fill at the next open. Stop distances use only data available at decision time. The final open is executable, and any positions still open are settled at the final close.
+- **Align buy and hold and settle terminal trades.** The benchmark starts with the same cash, buys at the first executable open, and sells at the final close with the same fee rate on both sides. It uses fractional shares. The simulator also pays short liabilities even if the final cash balance becomes negative.
+- **Keep the comparison visible.** Each fresh run writes `policy_audit.csv` with the actual test dates, counts for each requested action, trade events, and per-stock metrics for the trained models and the always-long-entry policy. The benchmark columns report the same buy-and-hold calculation for each policy.
+- **Remove known sources of future information.** The regime threshold uses volatility observed before the current row. Missing feature values use earlier values or a fixed warm-up fill instead of taking values from later rows. The default workflow writes a separate feature cache and results directory so that archived features and reports are preserved.
 
-### Feature Group Specialization
+A next-open fill is still a simulation. Orders are sized at the opening print and assume that price is available to trade. The simulator makes no separate allowance for market impact or borrow fees. Stops are checked at the close and can fill through their trigger. The test stocks and dates were already used in the earlier project, so this is a historical re-evaluation of the same period.
 
-Models operate on specialized feature groups:
+## Re-evaluate the three architectures
 
-- Price momentum
-- Trend and volatility
-- Volume-based features
-- Mean reversion indicators
-- Multi-timeframe features
-- Comprehensive mixed indicators
-
----
-
-## System Architecture
-
-```
-Raw CSV Data
-    |
-    v
-Feature Engineering + Regime Detection
-    |
-    v
-Universal Multi-Stock Training
-    |
-    v
-Evaluation on Test Stocks
-    |
-    v
-Reports and Visualizations
-```
-
-### Key Files
-
-| File | Description |
-|------|-------------|
-| `data_handler_universal.py` | Feature engineering and regime detection |
-| `universal_trainer.py` | Parallel training orchestration |
-| `trading_environment.py` | Regime-aware trading environment |
-| `models.py` | Neural network architectures |
-| `trading_agent.py` | Reinforcement learning agent logic |
-| `risk_manager.py` | Position sizing and stop logic |
-| `reward_function.py` | Reward shaping |
-| `config.py` | Hyperparameter configuration |
-| `main_universal.py` | Main execution pipeline |
-| `utils.py` | Metrics, plots, reports |
-
----
-
-## Getting Started
-
-### Prerequisites
-
-- Python 3.8 or later
-- CUDA-capable GPU recommended
-- At least 16 GB RAM for multi-stock training
-
-### Installation
-
-Clone the repository and set up the environment:
+I use the same comprehensive feature set for all three architectures in this comparison. The three seeds and equal training budget are fixed before evaluation. This is a short training study across the full available daily history. I retain the outcome of every seed and compare each policy with the same-execution always-long-entry rule and buy and hold.
 
 ```bash
-git clone <repository-url>
-cd <project-directory>
-
-python -m venv venv
-source venv/bin/activate
+CUDA_VISIBLE_DEVICES="" python research_run.py --raw-data Raw_Data --output study-output --episodes 6 --seeds 11 23 47
 ```
 
-Install dependencies:
+The comparison command requires common training, validation, and test windows across stocks. It records input hashes, dependency versions, settings, and stock order in `protocol.json`. It writes per-stock action counts and benchmark comparisons in `policy_audit.csv` and per-seed means in `summary.csv`. These are arithmetic means across separately simulated stock accounts, with each stock weighted equally.
+
+### Full-window results
+
+I trained three architectures for six episodes per seed on the complete archive for 18 stocks. I used data from January 2016 to October 2021 for training, October 2021 to September 2023 for validation, and September 12, 2023 to August 15, 2025 for testing. I used the existing training and validation score to select each checkpoint before replaying the test segment.
+
+| Policy | Seed 11 | Seed 23 | Seed 47 |
+|---|---:|---:|---:|
+| Buy and hold | +42.33% | +42.33% | +42.33% |
+| Always request a long entry | +37.62% | +37.62% | +37.62% |
+| `simple_residual` | +36.39% | +17.14% | +6.14% |
+| `deep_dueling` | +37.62% | +37.62% | +37.62% |
+| `attention` | +37.96% | +29.68% | +37.62% |
+
+Every `deep_dueling` run and one `attention` run requested a long entry at every decision. Changing the seed moved `simple_residual` from +6.14% to +36.39%. The attention run that beat the fixed policy improved its average return by **0.33 percentage points** and still trailed buy and hold by **4.37 points**. In this short study I found no consistent benefit from learned action selection across seeds, and none of the nine runs beat the passive benchmark on average return. The results use one already-inspected test period, the same stock universe across seeds, and six training episodes per model. I treat them as a diagnostic of this setup.
+
+[Run protocol and input fingerprints](research/next_open_protocol.json) · [Full seed summary](research/next_open_summary.csv) · [Per-stock returns, risk metrics, and action counts](research/next_open_per_stock.csv)
+
+## Run locally
+
+The feature and evaluation checks were run with Python 3.12.14. Training all architectures can take substantially longer than the smoke test. A CUDA-capable GPU and at least 16 GB of RAM are recommended for a full run.
 
 ```bash
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
-pip install numpy pandas scikit-learn matplotlib pandas_ta tqdm
+git clone https://github.com/Aryan-Choudhari/Reinforcement-Learning-Based-Expert-Trader.git
+cd Reinforcement-Learning-Based-Expert-Trader
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests
 ```
 
----
-
-## Usage Workflow
-
-### Data Preparation
-
-Place raw CSV files inside the `Raw_Data/` directory:
-
-```
-Raw_Data/
-├── AAPL.csv
-├── MSFT.csv
-├── GOOGL.csv
-```
-
-### Run the Pipeline
-
-Execute the main pipeline:
+For a run on your own market data, create `Raw_Data/` and put one CSV per stock in it. Include `timestamp`, `open`, `high`, `low`, `close`, and `volume`. The loader requires at least 300 rows per stock and the workflow needs at least two stocks. The original data and checkpoints are local archive artifacts.
 
 ```bash
 python main_universal.py
 ```
 
-The pipeline will:
+The workflow creates `Featured_Data_Causal/` and writes `universal_model_comparison.csv`, `policy_audit.csv`, per-stock reports, model checkpoints, and charts under `Universal_Trading_Results_Audited/`. Use a fresh feature directory if you replace the raw inputs. Configuration, including the model list and training budget, lives in [config.py](config.py).
 
-1. Generate regime-aware features
-2. Split data into train, validation, and test sets
-3. Train all models in parallel
-4. Evaluate performance on unseen stocks
-5. Generate reports and charts
+| Code | Role |
+|---|---|
+| [data_handler_universal.py](data_handler_universal.py) | Features, regime measures, and prepared stock data |
+| [models.py](models.py) and [trading_agent.py](trading_agent.py) | DQN architectures, action selection, and replay |
+| [trading_environment.py](trading_environment.py), [reward_function.py](reward_function.py), and [risk_manager.py](risk_manager.py) | Simulator accounting and execution rules, reward, and stop estimates |
+| [universal_trainer.py](universal_trainer.py) and [main_universal.py](main_universal.py) | Training, held-out evaluation, and benchmark reporting |
 
----
+## Archived benchmark results
 
-## Configuration
+Original test window field: [OWNER TO FILL: start date to end date]
 
-All configuration parameters are defined in `config.py`.
+Original best model versus benchmark: [OWNER TO FILL: best model and benchmark comparison]
 
-Example settings:
+| Benchmark | Return | Sharpe | Maximum drawdown |
+|---|---|---|---|
+| Buy & Hold (same test window) | [OWNER TO FILL: return] | [OWNER TO FILL: Sharpe] | [OWNER TO FILL: max drawdown] |
 
-```python
-EPISODES = 10000
-BATCH_SIZE = 128
-LR = 5e-5
-MEMORY_SIZE = 150000
-MAX_POSITIONS = 6
-INITIAL_CASH = 100000
-```
+<details>
+<summary>Original reported model tables</summary>
 
-Model-specific overrides:
-
-```python
-UNIVERSAL_MODEL_CONFIG = {
-    "simple_dqn": {"episodes": 50, "lr": 5e-5},
-    "lstm": {"episodes": 100, "lr": 3e-5},
-    "transformer": {"episodes": 120, "lr": 2e-5}
-}
-```
-
----
-
-## Performance Evaluation
-
-The system provides comprehensive multi-level evaluation with detailed metrics, trade analysis, and benchmark comparisons.
-
-### Evaluation Framework
-
-**Multi-Dimensional Analysis:**
-- **Aggregate Rankings**: Overall model performance across all test stocks
-- **Per-Stock Analysis**: Detailed breakdowns for each individual stock
-- **Feature Group Effectiveness**: Performance by feature specialization
-- **Risk-Adjusted Metrics**: Sharpe ratio, Sortino ratio, maximum drawdown
-- **Benchmark Comparison**: Agent vs. Buy & Hold with advantage metrics
-- **Trade Analysis**: Win rates, profit factors, holding periods
-- **Regime Adaptation**: Performance across different market conditions
-
-**Generated Reports:**
-```
-Universal_Trading_Results/
-├── universal_model_comparison.csv          # Aggregate model rankings
-├── UNIVERSAL_TRAINING_SUMMARY.txt         # Comprehensive summary
-├── per_stock_results/
-│   └── stock_performance_matrix.csv       # Stock-by-stock comparison
-├── per_stock_summary_reports/
-│   └── {STOCK}_test_summary.csv          # Detailed per-stock metrics
-├── individual_reports/
-│   └── {STOCK}/
-│       └── {STOCK}_performance_summary.txt # Sleek formatted reports
-└── test_charts/
-    └── {STOCK}/
-        ├── {MODEL}_portfolio_performance.png
-        ├── {MODEL}_price_action.png
-        ├── {MODEL}_drawdown.png
-        └── {MODEL}_trade_pnl.png
-```
-
-### Benchmark Results
-
-**Test Configuration:**
-- **Test Stocks**: 18 diverse assets (tech, finance, healthcare, consumer)
-- **Initial Capital**: $100,000 per stock
-- **Training Stocks**: 60% of data (universal multi-stock training)
-- **Validation**: 20% of data (early stopping & hyperparameter tuning)
-- **Test Period**: 20% of data (out-of-sample evaluation)
-- **Models Trained**: 9 architectures with 6 feature groups
+The return and trade-count ranking comes from the archived 18-stock run and uses $100,000 starting cash per stock. The risk table and trade diagnostics are historical reporting and should be treated as unverified. The original aggregate trade count includes entry and exit events.
 
 **Top Performing Models:**
 
@@ -281,124 +160,12 @@ Universal_Trading_Results/
 | lstm | 4,638 | 257.7 | 58.2% | 1.41 | 12.5 days |
 | transformer | 5,186 | 288.1 | 52.1% | 1.18 | 14.8 days |
 
-### Key Performance Insights
+</details>
 
-**Architecture Analysis:**
+## What I would test next
 
-1. **Simple Models Excel**: Simple architectures (simple_residual, simple_dropout) with focused feature sets outperformed complex models
-   - Lower overfitting risk
-   - Faster training convergence
-   - Better generalization to unseen stocks
-
-2. **Feature Group Impact**: 
-   - **Volume Microstructure** (simple_residual): Best overall performance
-   - **Comprehensive** (deep_dueling, attention): Strong balanced performance
-   - **Multi-Timeframe** (lstm): Good adaptation to trends
-   - **Price Momentum** (simple_dqn): Moderate performance, higher trade frequency
-
-3. **Transformer Underperformance**: 
-   - Avg return: +17.69% (lowest)
-   - Higher drawdowns: 32.1% average
-   - More trades with lower win rate
-   - Possible overfitting to training sequences
-
-4. **Risk Management Effectiveness**:
-   - Adaptive stop-loss reduced catastrophic losses
-   - Position sizing maintained max drawdown < 35% across most stocks
-   - Regime-aware features improved downside protection
-
-**Stock-Specific Insights:**
-
-- **High-Growth Tech** (NFLX, META): All models achieved 100%+ returns
-- **Stable Value** (JPM, BAC): Consistent 60-95% returns, low drawdowns
-- **Volatile Healthcare** (LLY, UNH): Mixed results, some negative returns
-- **Consumer Staples** (KO, PEP): Moderate 10-20% returns
-
-**Benchmark Comparison Summary:**
-
-- **Outperformed B&H**: 3 stocks (LLY, UNH, ADBE in select models)
-- **Matched B&H**: 11 stocks (within 5% excess return)
-- **Underperformed B&H**: 4 stocks (but with better risk metrics)
-- **Average Excess Return**: -3.8% (acceptable given active risk management)
-- **Sharpe Advantage**: +0.15 average (better risk-adjusted returns)
-
-### Evaluation Metrics Explained
-
-**Core Metrics:**
-- **Total Return**: Percentage gain/loss from initial capital
-- **Excess Return**: Agent return minus benchmark (Buy & Hold) return
-- **Sharpe Ratio**: Risk-adjusted return (return per unit of volatility)
-- **Sortino Ratio**: Downside risk-adjusted return (penalizes only negative volatility)
-- **Maximum Drawdown**: Largest peak-to-trough decline during test period
-
-**Trade Metrics:**
-- **Win Rate**: Percentage of profitable trades
-- **Profit Factor**: Gross profits ÷ Gross losses
-- **Average Hold Period**: Mean number of days per trade
-- **Trades Per Stock**: Total trades divided by number of stocks
-
-**Regime Adaptation:**
-- **Favorable Long Regime**: Performance in uptrending, low-volatility periods
-- **Favorable Short Regime**: Performance in downtrending conditions
-- **High Uncertainty**: Performance during regime transitions
-
----
-
-## Key Features
-
-- Regime-aware state representation
-- Dynamic position sizing
-- Adaptive stop-loss logic
-- Long and short position support
-- Parallel multi-model training
-- Comprehensive reporting and visualization
-
----
-
-## Future Development
-
-Planned enhancements include:
-
-- Focus on better risk adjusted returns
-- Double down on working architectures and letting go of the sub-optimal ones
-- Regime aware stock trading
-- Training and experimenting with higher frequency data and lower signal frequency
-
----
-
-## Important Notes
-
-### Risk Warning
-
-This software is for research purposes only.
-
-- No financial advice is provided
-- Always validate strategies using paper trading
-- Past performance does not guarantee future results
-
-### System Requirements
-
-- **GPU**: 8 GB VRAM or higher recommended
-- **RAM**: 16 GB or higher
-- **Storage**: 10 GB or higher
-- **Training time**: Several hours depending on data size
-
----
-
-## Contributing
-
-Contributions are welcome, particularly in the areas of:
-
-- New model architectures
-- Regime detection improvements
-- Risk management extensions
-- Training efficiency optimization
-- Alternative data integration
-
----
+I would freeze the benchmark, feature set, costs, and checkpoint-selection rule before opening a new holdout. I would run the same next-open and benchmark protocol on a separate group of stocks and on later data. I would test a longer training budget using validation results, then freeze it for the new holdout. Then I would consider the earlier higher-frequency idea with a slower signal schedule and its own fill assumptions. I would want paper-trading evidence before treating a historical result as actionable. Past performance does not guarantee future results.
 
 ## License
 
-This project is licensed under the MIT License. See the LICENSE file for details.
-
-**Disclaimer**: The authors are not responsible for any financial losses incurred from the use of this software.
+[MIT](LICENSE). The authors are not responsible for financial losses incurred from the use of this software.

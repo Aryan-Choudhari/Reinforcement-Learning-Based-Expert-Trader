@@ -28,7 +28,8 @@ class PerformanceMetrics:
                 'benchmark_max_drawdown': 0.0, 'benchmark_sharpe_ratio': 0.0, 'benchmark_sortino_ratio': 0.0
             }
         
-        portfolio_returns = np.diff(portfolio_values) / portfolio_values[:-1]
+        positive_equity = np.all(portfolio_values > 0)
+        portfolio_returns = np.diff(portfolio_values) / portfolio_values[:-1] if positive_equity else np.array([])
         benchmark_returns = np.diff(benchmark_values) / benchmark_values[:-1]
         
         total_return = (portfolio_values[-1] - initial_capital) / initial_capital
@@ -36,8 +37,8 @@ class PerformanceMetrics:
         
         excess_return = total_return - benchmark_total_return
         
-        periods = len(portfolio_values) / trading_days
-        annualized_return = (portfolio_values[-1] / initial_capital) ** (1/periods) - 1 if periods > 0 else 0
+        periods = (len(portfolio_values) - 1) / trading_days
+        annualized_return = (portfolio_values[-1] / initial_capital) ** (1/periods) - 1 if positive_equity else np.nan
         benchmark_annualized_return = (benchmark_values[-1] / benchmark_values[0]) ** (1/periods) - 1 if periods > 0 else 0
         excess_annualized_return = annualized_return - benchmark_annualized_return
         
@@ -52,7 +53,10 @@ class PerformanceMetrics:
         downside_vol = np.std(downside_returns) * np.sqrt(trading_days) if len(downside_returns) > 1 else 0
         sortino_ratio = (annualized_return - risk_free_rate) / downside_vol if downside_vol > 0 else 0
         
-        # ADDED: Benchmark Sortino Ratio Calculation
+        if not positive_equity:
+            sharpe_ratio = sortino_ratio = np.nan
+
+        # Benchmark Sortino ratio
         benchmark_downside_returns = benchmark_returns[benchmark_returns < 0]
         benchmark_downside_vol = np.std(benchmark_downside_returns) * np.sqrt(trading_days) if len(benchmark_downside_returns) > 1 else 0
         benchmark_sortino_ratio = (benchmark_annualized_return - risk_free_rate) / benchmark_downside_vol if benchmark_downside_vol > 0 else 0
@@ -125,38 +129,16 @@ class PerformanceEvaluator:
         
         results = {}
         
-        # --- 1. Evaluate the RL Agent ---
         env = AdvancedTradingEnvironment(test_data, feature_columns, scaler, self.config)
         state = env.reset()
+        agent.reset_hidden_state()
         done = False
         while not done:
             action = agent.act(state, training=False)
             state, _, done, _ = env.step(action)
-        self._liquidate_positions(env)
-        
-        # Get agent portfolio values (already includes all steps from 0)
-        agent_portfolio_values = np.array(env.portfolio_value_history)
-        
-        # --- 2. Create Buy & Hold benchmark aligned to agent's timeline ---
-        # Buy & Hold buys at step 0 and holds
-        initial_price = test_data['close'].iloc[0]
-        bnh_shares = self.config.INITIAL_CASH / initial_price
-        
-        # Create benchmark for each step the agent traded
-        bnh_portfolio_values = np.array([
-            bnh_shares * test_data['close'].iloc[i] 
-            for i in range(len(agent_portfolio_values))
-        ])
-        
-        # Ensure same length (should already be true, but safety check)
-        min_length = min(len(agent_portfolio_values), len(bnh_portfolio_values))
-        agent_portfolio_values = agent_portfolio_values[:min_length]
-        bnh_portfolio_values = bnh_portfolio_values[:min_length]
-        
-        print(f"Debug - Agent portfolio length: {len(agent_portfolio_values)}")
-        print(f"Debug - Benchmark portfolio length: {len(bnh_portfolio_values)}")
-        
-        # --- Calculate metrics for all strategies ---
+        agent_portfolio_values = np.asarray(env.portfolio_value_history)
+        bnh_portfolio_values = np.asarray(env.benchmark_values)
+
         results['ensemble'] = {
             'env': env,
             'portfolio_values': agent_portfolio_values,
@@ -172,15 +154,6 @@ class PerformanceEvaluator:
         }
         
         return results
-
-    def _liquidate_positions(self, env):
-        """Liquidate remaining positions"""
-        if env.positions:
-            last_price = env.data.iloc[-1]['close']
-            for position in env.positions:
-                proceeds = position['shares'] * last_price * (1 - env.transaction_cost)
-                env.cash += proceeds
-            env.positions = []
 
 class ResultsSaver:
     def save_comprehensive_results(self, test_results, asset, timeframe, results_folder,
@@ -247,6 +220,7 @@ class TradingVisualizer:
         
         prices = env.data['close'].values
         portfolio_values = np.array(env.portfolio_value_history)
+        benchmark_values = np.asarray(env.benchmark_values)
         
         # Handle dates properly
         if 'timestamp' in env.data.columns:
@@ -261,30 +235,19 @@ class TradingVisualizer:
         
         # Generate each chart separately
         chart_paths['price_action'] = self.plot_price_action(env, dates, asset_name, save_dir)
-        chart_paths['portfolio_performance'] = self.plot_portfolio_performance(portfolio_dates, portfolio_values, prices, asset_name, save_dir)
-        chart_paths['drawdown'] = self.plot_drawdown(portfolio_dates, portfolio_values, prices, asset_name, save_dir)
-        chart_paths['rolling_returns'] = self.plot_rolling_returns(portfolio_dates, portfolio_values, prices, asset_name, save_dir)
+        chart_paths['portfolio_performance'] = self.plot_portfolio_performance(portfolio_dates, portfolio_values, benchmark_values, asset_name, save_dir)
+        chart_paths['drawdown'] = self.plot_drawdown(portfolio_dates, portfolio_values, benchmark_values, asset_name, save_dir)
+        chart_paths['rolling_returns'] = self.plot_rolling_returns(portfolio_dates, portfolio_values, benchmark_values, asset_name, save_dir)
         chart_paths['trade_pnl'] = self.plot_trade_pnl(env, asset_name, save_dir)
         chart_paths['position_allocation'] = self.plot_position_allocation(env, portfolio_dates, asset_name, save_dir)
         chart_paths['performance_summary'] = self.plot_performance_summary(env, asset_name, save_dir)
         
         return chart_paths
     
-    def plot_portfolio_performance(self, portfolio_dates, portfolio_values, prices, asset_name, save_dir):
+    def plot_portfolio_performance(self, portfolio_dates, portfolio_values, benchmark_values, asset_name, save_dir):
         """Plot portfolio performance vs benchmark with proper alignment"""
         fig, ax = plt.subplots(figsize=(15, 8))
         
-        # Create benchmark aligned to portfolio history length
-        initial_price = prices[0]
-        benchmark_shares = portfolio_values[0] / initial_price
-        
-        # Generate benchmark values for the same number of steps
-        benchmark_values = np.array([
-            benchmark_shares * prices[i] 
-            for i in range(min(len(portfolio_values), len(prices)))
-        ])
-        
-        # Ensure same length
         min_length = min(len(portfolio_values), len(benchmark_values), len(portfolio_dates))
         portfolio_values = portfolio_values[:min_length]
         benchmark_values = benchmark_values[:min_length]
@@ -392,7 +355,7 @@ class TradingVisualizer:
             plt.close(fig)
             return path
 
-    def plot_drawdown(self, portfolio_dates, portfolio_values, prices, asset_name, save_dir):
+    def plot_drawdown(self, portfolio_dates, portfolio_values, benchmark_values, asset_name, save_dir):
         """Plot drawdown analysis"""
         fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(15, 10))
         
@@ -409,7 +372,6 @@ class TradingVisualizer:
         ax1.grid(True, alpha=0.3)
         
         # Buy & Hold drawdown
-        benchmark_values = prices / prices[0] * portfolio_values[0]
         benchmark_portfolio = benchmark_values[:len(portfolio_values)]
         bnh_peak = np.maximum.accumulate(benchmark_portfolio)
         bnh_drawdown = (bnh_peak - benchmark_portfolio) / bnh_peak * 100
@@ -429,7 +391,7 @@ class TradingVisualizer:
         
         return path
     
-    def plot_rolling_returns(self, portfolio_dates, portfolio_values, prices, asset_name, save_dir):
+    def plot_rolling_returns(self, portfolio_dates, portfolio_values, benchmark_values, asset_name, save_dir):
         """Plot rolling returns comparison"""
         fig, ax = plt.subplots(figsize=(15, 8))
         
@@ -438,7 +400,6 @@ class TradingVisualizer:
         if len(portfolio_values) > window:
             agent_rolling = pd.Series(portfolio_values).pct_change(window).fillna(0) * 100
             
-            benchmark_values = prices / prices[0] * portfolio_values[0]
             benchmark_portfolio = benchmark_values[:len(portfolio_values)]
             bnh_rolling = pd.Series(benchmark_portfolio).pct_change(window).fillna(0) * 100
             

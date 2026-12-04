@@ -27,7 +27,7 @@ class ImprovedRewardFunction:
         Rewards models for performing well in their current market regime
         """
         reward = 0.0
-        current_price = env.data.iloc[current_step]['close']
+        current_price = env.closes[current_step]
         portfolio_value = env.get_portfolio_value()
         
         if portfolio_value <= 0:
@@ -37,15 +37,15 @@ class ImprovedRewardFunction:
         regime_info = self._get_regime_info(env, current_step)
         
         # 1. BENCHMARK COMPARISON (60% weight) - WITH REGIME ADJUSTMENT
-        if len(env.portfolio_value_history) > 1:
-            agent_return = (portfolio_value - env.portfolio_value_history[-2]) / env.portfolio_value_history[-2]
+        if env.portfolio_value_history[-1] > 0:
+            agent_return = portfolio_value / env.portfolio_value_history[-1] - 1
             
             # Catastrophic loss check
             if agent_return <= -0.5:
                 return -50.0
             
             if current_step > 0:
-                bnh_return = (current_price - env.data.iloc[current_step-1]['close']) / env.data.iloc[current_step-1]['close']
+                bnh_return = (current_price - env.closes[current_step - 1]) / env.closes[current_step - 1]
                 excess_return = agent_return - bnh_return
                 
                 # Adjust reward based on regime difficulty
@@ -81,7 +81,7 @@ class ImprovedRewardFunction:
         
         # 7. MOMENTUM ALIGNMENT BONUS (small)
         if current_step >= 5:
-            momentum = (current_price - env.data.iloc[current_step-5]['close']) / env.data.iloc[current_step-5]['close']
+            momentum = (current_price - env.closes[current_step - 5]) / env.closes[current_step - 5]
             
             # Reward being long in uptrend or short in downtrend
             if len(env.long_positions) > 0 and momentum > 0.02:
@@ -103,7 +103,7 @@ class ImprovedRewardFunction:
         if current_step >= len(env.data):
             return {}
         
-        row = env.data.iloc[current_step]
+        row = env.observation_rows[current_step]
         return {
             'in_uptrend': row.get('in_uptrend', 0),
             'in_downtrend': row.get('in_downtrend', 0),

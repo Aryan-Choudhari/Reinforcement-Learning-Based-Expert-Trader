@@ -9,6 +9,9 @@ import numpy as np
 
 
 class TradingConfig:
+    SEED = 2026
+    FEATURE_GROUP = None
+    REPLAY_INTERVAL = 4
     # ===== ENHANCED TRAINING PARAMETERS =====
     
     # Base training (significantly increased for universal training)
@@ -450,7 +453,7 @@ class FeatureGroupConfig:
         if 'close' in data_columns and 'close' not in available_features:
             available_features.append('close')
         
-        return list(set(available_features))
+        return list(dict.fromkeys(available_features))
     
     @classmethod
     def get_model_feature_assignments(cls):
